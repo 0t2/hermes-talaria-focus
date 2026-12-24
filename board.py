@@ -106,9 +106,12 @@ class Boards:
                         with noted(faults):
                             self.show(board, row["id"])
                         time.sleep(0.005)
+                chats = {}
                 for sub in rows(kanban("notify-list", "--json", board=board)):
                     if sub["platform"] == "local" and "wake" in (sub["delivery_mode"] or ""):
-                        self.remember(sub["task_id"], dict(profile=sub["notifier_profile"] or "default", chat_id=sub["chat_id"], user_id=sub["user_id"]))
+                        chats.setdefault(sub["task_id"], []).append(dict(profile=sub["notifier_profile"] or "default", chat_id=sub["chat_id"], user_id=sub["user_id"]))
+                for one, those in chats.items():
+                    self.remember(one, those)
         for card in self.cards.values():
             self.sessions.setdefault(card["id"], "")
             card["chat"] = card["chat"] or self.route(card["id"])
@@ -136,17 +139,20 @@ class Boards:
             comments=[dict(at=c["created_at"], by=c["author"], text=c["body"]) for c in got["comments"]])
         return self.cards[one]
 
-    def remember(self, one, chat):
-        """The first chat known for a card stays: Hermes drops subscriptions of old cards."""
+    def remember(self, one, chats):
+        """The first chat known for a card stays: Hermes drops subscriptions of old cards. A card behind one of another
+        chat has the subscription of that chat too, and often first. The chat that opened the card is the right one."""
         if not self.ledger.one("SELECT card FROM routes WHERE card=?", one):
-            self.ledger.save("routes", card=one, chat=chat)
+            own = self.chat_of(self.sessions[one]) if len(chats) > 1 and self.sessions.get(one) else None
+            same = [c for c in chats if own and (c["profile"], c["chat_id"]) == (own["profile"], own["chat_id"])]
+            self.ledger.save("routes", card=one, chat=(same or chats)[0])
 
     def route(self, one):
         row = self.ledger.one("SELECT chat FROM routes WHERE card=?", one)
         if not row and self.sessions.get(one):
             chat = self.chat_of(self.sessions[one])
             if chat:
-                self.remember(one, chat)
+                self.remember(one, [chat])
                 return chat
         return row and row["chat"]
 

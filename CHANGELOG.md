@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When several chats are subscribed to one Hermes card, messages now go to the chat that opened it. Before, they could go to a chat whose own card only came before it.
+
 ## [0.1.0] - 2026-12-24
 
 - First public version: tells you in the chat that ordered the work when a Multica issue or a Hermes card waits for you, is done or has stopped, and writes your answer back in your own words.
