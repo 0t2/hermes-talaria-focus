@@ -255,6 +255,13 @@ The plugin is plain Python. It uses the standard library and what Hermes provide
 | `recent.py` | Recent Multica work, as data for the Talaria apps |
 | `text.py` | Every sentence the user reads |
 | `core.py`, `ledger.py`, `cli.py` | Shared steps, the database and the commands |
+| `tests/` | The tests. Hermes does not load them |
+
+The tests need a recent Python (run on 3.14 and 3.15) and nothing else, neither Hermes nor Multica. They take about a minute and a half:
+
+```sh
+python3 -m unittest discover -s tests -t .
+```
 
 ## Status
 

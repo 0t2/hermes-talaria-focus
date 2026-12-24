@@ -254,6 +254,13 @@ hermes -p default talaria-focus uninstall
 | `recent.py` | 給 Talaria App 讀的 Multica 近況 |
 | `text.py` | 使用者讀到的每一句話 |
 | `core.py`、`ledger.py`、`cli.py` | 共用步驟、資料庫和指令 |
+| `tests/` | 測試，Hermes 不會載入 |
+
+測試只需要 較新的 Python（在 3.14 和 3.15 上跑過），不需要 Hermes 或 Multica，大約跑一分半鐘：
+
+```sh
+python3 -m unittest discover -s tests -t .
+```
 
 ## 專案狀態
 
