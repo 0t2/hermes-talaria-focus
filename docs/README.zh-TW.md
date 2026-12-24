@@ -20,13 +20,14 @@
 
 <br>
 
-**重點**
+**TL;DR**
 
 - 你在 Hermes 的對話裡交代工作。需要你的時候，問題會照原文出現在那個對話。
 - 你在那裡回答。你的話會寫進工單或看板卡，並附上一則回執。
 - 代理因為 Multica 的交接上限而停住時，外掛會自己請它們接續，一張工單 24 小時內最多三次。
 - 沒有 Multica 的話，只處理 Hermes 看板也能用。
 - 它在對話、看板和終端機裡寫的文字，目前都是繁體中文。
+- 要安裝的話，把[下面的 prompt](#讓你的-hermes-來設定) 交給你的 Hermes：它會檢查環境、裝好外掛，並送出一則測試訊息。
 
 > [!NOTE]
 > Talaria 是非官方客戶端，並非由 Nous Research 製作、背書或支援。
@@ -111,12 +112,14 @@ hermes -p default talaria-focus restart off
 
 ## 安裝
 
+**TL;DR**：每個有對話要收訊息的 profile 執行一行指令。或是把[下面的 prompt](#讓你的-hermes-來設定) 交給你的 Hermes。
+
 你需要 Hermes，而且它的 gateway 要在執行。看板派工也要由 gateway 執行；沒有把 `kanban.dispatch_in_gateway` 設成 `false` 就是這樣。要處理 Multica 的話，同一台機器上要有 `multica` 指令，並且已經登入（`multica login`）。
 
 裝在 default 這個 profile，背景工作在那裡執行：
 
 ```sh
-hermes -p default plugins install 0t2/talaria-focus --enable
+hermes -p default plugins install 0t2/hermes-talaria-focus --enable
 ```
 
 安裝程式會列出兩個設定，問要不要現在編輯。按 Enter 就保留預設。
@@ -124,7 +127,7 @@ hermes -p default plugins install 0t2/talaria-focus --enable
 其他有對話要收訊息的 profile，也各執行一次同樣的指令，這裡以 `work` 為例：
 
 ```sh
-hermes -p work plugins install 0t2/talaria-focus --enable
+hermes -p work plugins install 0t2/hermes-talaria-focus --enable
 ```
 
 沒有裝外掛的 profile 收不到訊息，它的事只會列在看板上。
@@ -136,6 +139,46 @@ Hermes 每天會檢查一次有沒有新版，並且自己裝上，除非你用 
 ```sh
 hermes -p default talaria-focus status
 hermes -p default talaria-focus test
+```
+
+### 讓你的 Hermes 來設定
+
+**TL;DR**：把這段貼到和你的 Hermes 的對話裡。它會檢查你的環境、問你哪些 profile 要收訊息、安裝外掛，並送出一則測試訊息。
+
+```text
+在這個 Hermes 上安裝並設定 Talaria Focus。先讀
+https://github.com/0t2/hermes-talaria-focus 的 README，再依照下面的步驟進行。
+凡是會更動這台機器上 Hermes 以外的東西，都要先問我。重新啟動 gateway 之前也要先問：
+重新啟動會中斷正在跑的對話，包括這一個。
+
+1. 只檢查、不更改，並告訴我結果：
+   - 你的 Hermes 版本（`hermes --version`；外掛在 1.1.0 上測試過），以及 gateway
+     有沒有在執行；
+   - default profile 的設定有沒有把 `kanban.dispatch_in_gateway` 設成 false。
+     設成 false 時，外掛不會工作；
+   - 有哪些 profile（`hermes profile list`）；
+   - 這台機器有沒有 `multica` 指令、有沒有登入（`multica auth status`）。沒有的話，
+     外掛只處理 Hermes 看板。
+   不要把權杖或其他登入資料顯示給我。
+
+2. 告訴我這個外掛會用我的名字在 Multica 留言：我自己的回答，以及代理碰到交接上限而
+   停住時的接續請求。問我哪些 profile 要收訊息、要不要自動送出接續請求，然後等我
+   回答。`kanban.dispatch_in_gateway` 是 false 的話，問我要不要改成 true。`multica`
+   沒有登入的話，請我自己執行 `multica login`。
+
+3. 先裝在 default profile，再裝到我選的每個 profile：
+   `HERMES_NONINTERACTIVE=1 hermes -p <profile> plugins install 0t2/hermes-talaria-focus --enable`
+   出現來源是 custom、unreviewed 的警告是正常的。如果有其他原因讓安裝停住，把訊息給我
+   看，不要繞過。我不要自動接續的話，執行
+   `hermes -p default talaria-focus restart off`。
+
+4. 等一分鐘，執行 `hermes -p default talaria-focus status`，把印出來的內容給我看。
+   如果顯示執行中，再執行 `hermes -p default talaria-focus test`。測試訊息會在兩分鐘內
+   送到我最近用過的對話，不要自己代寫。
+
+5. 最後告訴我怎麼在對話裡回答問題、怎麼暫時關掉外掛
+   （`hermes -p default talaria-focus off`，再用 `on` 打開），以及怎麼移除
+   （`hermes -p default talaria-focus uninstall`，不要用 `hermes plugins remove`）。
 ```
 
 ## 常用指令

@@ -27,6 +27,7 @@ Answer in the same chat, and it writes your words back to the Multica issue or t
 - When agents stop because Multica's hand-off limit is reached, the plugin asks them to go on by itself, up to three times per issue in 24 hours.
 - Without Multica it works for Hermes boards alone.
 - The texts it writes in chats, on its board and in the terminal are in Traditional Chinese for now.
+- To install it, give [the prompt below](#let-your-hermes-set-it-up) to your Hermes: it checks your setup, installs the plugin and sends a test message.
 
 > [!NOTE]
 > Talaria is an unofficial client. It is not made, endorsed or supported by Nous Research.
@@ -111,12 +112,14 @@ The plugin keeps a Hermes board named `Focus 等你處理` ("Focus, waiting for 
 
 ## Install
 
+**TL;DR:** one command for each profile whose chats should get messages. Or give [the prompt below](#let-your-hermes-set-it-up) to your Hermes.
+
 You need Hermes with its gateway running. The gateway has to run the board dispatcher too, as it does unless `kanban.dispatch_in_gateway` is set to `false`. For Multica, the `multica` command has to be on the same machine and signed in (`multica login`).
 
 Install it in the default profile, where the background work runs:
 
 ```sh
-hermes -p default plugins install 0t2/talaria-focus --enable
+hermes -p default plugins install 0t2/hermes-talaria-focus --enable
 ```
 
 The installer lists the two settings and asks whether to edit them now. Press Enter to keep them.
@@ -124,7 +127,7 @@ The installer lists the two settings and asks whether to edit them now. Press En
 Then run the same line for every other profile whose chats should get messages, here `work`:
 
 ```sh
-hermes -p work plugins install 0t2/talaria-focus --enable
+hermes -p work plugins install 0t2/hermes-talaria-focus --enable
 ```
 
 A profile without the plugin gets no messages. Its matters are only listed on the board.
@@ -136,6 +139,47 @@ To check it, write something in any chat, wait a minute, then run:
 ```sh
 hermes -p default talaria-focus status
 hermes -p default talaria-focus test
+```
+
+### Let your Hermes set it up
+
+**TL;DR:** paste this into a chat with your Hermes. It checks your setup, asks which profiles should get messages, installs the plugin and sends a test message.
+
+```text
+Set up Talaria Focus on this Hermes. Read the README at
+https://github.com/0t2/hermes-talaria-focus first, then work through the steps below.
+Ask me before anything that changes this machine outside Hermes, and before you restart
+the gateway: a restart interrupts the chats that are running, this one included.
+
+1. Check without changing anything, and tell me what you found:
+   - your Hermes version (`hermes --version`; the plugin is tested on 1.1.0), and
+     whether the gateway is running;
+   - whether `kanban.dispatch_in_gateway` is set to false in the config of the default
+     profile. The plugin does no work then;
+   - which profiles there are (`hermes profile list`);
+   - whether the `multica` command is on this machine and signed in
+     (`multica auth status`). Without it the plugin works for Hermes boards alone.
+   Never show me tokens or other sign-in data.
+
+2. Tell me that the plugin writes comments to Multica under my name: my own answers,
+   and a request to go on when agents stopped at a hand-off limit. Ask which profiles
+   should get messages and whether I want those automatic requests, and wait for my
+   answer. If `kanban.dispatch_in_gateway` is false, ask whether to set it to true.
+   If `multica` is not signed in, tell me to run `multica login` myself.
+
+3. Install it in the default profile first, then in each profile I chose:
+   `HERMES_NONINTERACTIVE=1 hermes -p <profile> plugins install 0t2/hermes-talaria-focus --enable`
+   A warning about a custom, unreviewed source is expected. If anything else stops the
+   installation, show me the message and do not work around it. If I did not want the
+   automatic requests, run `hermes -p default talaria-focus restart off`.
+
+4. Wait a minute, then run `hermes -p default talaria-focus status` and show me what it
+   printed. If it is running, run `hermes -p default talaria-focus test`. The message
+   comes within two minutes, to the chat I used last. Do not write it yourself.
+
+5. Finish with how I answer a question in the chat, how I switch the plugin off for a
+   while (`hermes -p default talaria-focus off`, then `on`) and how I remove it
+   (`hermes -p default talaria-focus uninstall`, not `hermes plugins remove`).
 ```
 
 ## Everyday commands
