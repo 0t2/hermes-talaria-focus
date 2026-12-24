@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Multica issues that are stuck, under way or were finished in the last seven days are now also kept as data cards on the board of Focus, with the course of each. The Talaria apps show them on their Recent page.
+- Multica issues that are stuck, under way or were finished in the last seven days are now also kept as data cards on the board of Focus, with the course of each and the addresses its agents wrote. The Talaria apps show them on their Recent page.
 - When several chats are subscribed to one Hermes card, messages now go to the chat that opened it. Before, they could go to a chat whose own card only came before it.
 
 ## [0.1.0] - 2026-12-24

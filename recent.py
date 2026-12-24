@@ -1,12 +1,14 @@
 """What happened lately on Multica, as pages for the Talaria apps. Plain records in, page bodies out. No reading, no writing, no clock.
 
-A row is what is kept of one issue: id, code, title, url, parent, state, at (the last step), steps[{at,kind,by,text}], card, chat.
+A row is what is kept of one issue: id, code, title, url, parent, state, at (the last step), steps[{at,kind,by,text}],
+links[{at,url}], card, chat.
 state is stuck, doing, done, or "" for work that has not begun. Only issues with no other known one above them are shown. The steps of
 the ones below join theirs.
 """
 import json
 import re
 import zlib
+from urllib.parse import urlsplit
 
 from . import rules, text
 
@@ -14,6 +16,7 @@ PAGES, MOST = 8, 100_000        # a page is one argument of a command, and Linux
 KEEP = 7 * 86400                # finished work is shown this long
 ROUND = 600                     # the time of the last reading moves in steps, as each one rewrites a page
 STEPS, WORDS, NAME = 12, 240, 60
+LINKS, LONG = 5, 500
 
 
 def short(said, room=WORDS):
@@ -101,11 +104,33 @@ def steps(issue, asked, names, me):
     return [dict(at=int(s["at"]), kind=s["kind"], by=s["by"], text=s["text"]) for s in kept[-STEPS:]]
 
 
+def newest(links):
+    """Each address once, the newest first."""
+    out = {}
+    for one in sorted(links, key=lambda x: -x["at"]):
+        out.setdefault(one["url"], one)
+    return list(out.values())[:LINKS]
+
+
+def links(issue):
+    """The addresses the agents wrote, which may be results. A step has room only for the beginning of a comment, and these often stand at the end.
+    Multica's own addresses lead to no result."""
+    out, own = [], urlsplit(issue["url"] or "").netloc
+    for c in issue["comments"]:
+        if c["who"] != "agent" or rules.own(c) or c["text"].lstrip().startswith("/note"):
+            continue
+        for url in rules.URL.findall(c["text"]):
+            url = url.rstrip(".,;:!?'|")
+            if len(url) <= LONG and "/issues/" not in url and url.split("/")[2] != own:
+                out.append(dict(at=int(c["at"]), url=url))
+    return newest(out)
+
+
 def row(issue, items, names, me, now):
     asked = {i["detail"].get("comment") for i in items if i["kind"] in ("ask", "look") and waits(i, now)}
     course = steps(issue, asked, names, me)
     return dict(id=issue["id"], code=issue["code"], title=issue["title"], url=issue["url"], parent=issue["parent"], state=state(issue, items, now),
-                at=course[-1]["at"], steps=course, card=None, chat=None)
+                at=course[-1]["at"], steps=course, links=links(issue), card=None, chat=None)
 
 
 def bare(issue):
@@ -158,7 +183,10 @@ def merged(top, group):
     now = "stuck" if "stuck" in states else "done" if top["state"] == "done" and "doing" not in states else "doing"
     course = [s if r is top else dict(s, text=short(short(r["title"], NAME) + ("：" + s["text"] if s["text"] else ""))) for r in group if r is top or r["state"] for s in r["steps"]]
     course = sorted(course, key=lambda s: s["at"])[-STEPS:]
-    return dict({k: top[k] for k in ("id", "code", "title", "url")}, state=now, at=course[-1]["at"], card=top["card"], chat=top["chat"], steps=course)
+    # A row kept from an earlier version has none, which the apps can tell from an issue without results.
+    known = [r["links"] for r in group if "links" in r]
+    return dict({k: top[k] for k in ("id", "code", "title", "url")}, state=now, at=course[-1]["at"], card=top["card"], chat=top["chat"], steps=course,
+                **(dict(links=newest(sum(known, []))) if known else {}))
 
 
 def written(value):

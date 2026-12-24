@@ -197,9 +197,22 @@ class PageTest(unittest.TestCase):
         n = zlib.crc32(b"i-LAB-1") % 8
         self.assertEqual([json.loads(b).get("at") for b in bodies], [T + 1200] + [None] * 7)
         self.assertEqual(json.loads(bodies[n]) | dict(at=0), dict(talaria="recent", v=1, page=n, pages=8, at=0, items=[dict(
-            id="i-LAB-1", code="LAB-1", title="Build part LAB-1", url=SITE, state="doing", at=T, card=None, chat=None, steps=[dict(at=T, kind="opened", by="", text="")])]))
+            id="i-LAB-1", code="LAB-1", title="Build part LAB-1", url=SITE, state="doing", at=T, card=None, chat=None, steps=[dict(at=T, kind="opened", by="", text="")], links=[])]))
         self.assertEqual(recent.pages(rows, T + 1300), bodies)
         self.assertEqual([a == b for a, b in zip(recent.pages(rows, T + 1900), bodies)], [False] + [True] * 7)
+
+    def test_the_addresses_agents_wrote(self):
+        """A step has room for the beginning of a comment only; the address of the result often stands at its end."""
+        site, pull = "https://preview.example.com/shop", "https://git.example.com/a/b/pulls/12"
+        said = [comment(T + MIN, "Look at https://old.example.com."), comment(T + 2 * MIN, f"Ready.\n\n{'x' * 300}\n\nPage: {site}\nCode: {pull}."),
+                comment(T + 3 * MIN, "Like https://idea.example.com please", "member"), comment(T + 4 * MIN, f"See {SITE} and https://git.example.com/a/b/issues/3, {site}")]
+        for status in ("in_progress", "done"):
+            rows = renew(T + HOUR, issue(url=SITE, status=status, since=T + 5 * MIN, comments=said))
+            links = show(rows)["LAB-1"]["links"]
+            self.assertEqual([x["url"] for x in links], [site, pull, "https://old.example.com"])
+        self.assertEqual(show(renew(T + 2 * HOUR, rows=rows))["LAB-1"]["links"], links)         # finished work is not read again
+        old = {k: {f: v for f, v in r.items() if f != "links"} for k, r in rows.items()}
+        self.assertNotIn("links", show(old)["LAB-1"])
 
     def make(self, count, state, words):
         return [dict(id=f"i{n}", code=f"LAB-{n}", title="題", url="", state=state, at=T + n * 100 + 11, card=None, chat=None,
