@@ -1,0 +1,222 @@
+<div align="center">
+
+<img src="images/icon.svg" width="72" height="72" alt="">
+
+# Talaria Focus
+
+**代理的問題，出現在你交代工作的那個對話**
+
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 的外掛，工作在等你、做完了或停住了，它會告訴你。<br>
+在同一個對話回答，它就把你的話寫回 Multica 工單或 Hermes 看板卡。
+
+<a href="../README.md"><kbd>&nbsp;English&nbsp;</kbd></a>
+<a href="README.zh-TW.md"><kbd>&nbsp;<b>繁體中文</b>&nbsp;</kbd></a>
+
+[安裝](#安裝) · [更新紀錄](../CHANGELOG.md) · [Talaria Android 版](https://github.com/0t2/hermes-talaria-android) · [Talaria 網頁版](https://github.com/0t2/hermes-talaria-web)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../LICENSE)
+
+</div>
+
+<br>
+
+**重點**
+
+- 你在 Hermes 的對話裡交代工作。需要你的時候，問題會照原文出現在那個對話。
+- 你在那裡回答。你的話會寫進工單或看板卡，並附上一則回執。
+- 代理因為 Multica 的交接上限而停住時，外掛會自己請它們接續，一張工單 24 小時內最多三次。
+- 沒有 Multica 的話，只處理 Hermes 看板也能用。
+- 它在對話、看板和終端機裡寫的文字，目前都是繁體中文。
+
+> [!NOTE]
+> Talaria 是非官方客戶端，並非由 Nous Research 製作、背書或支援。
+
+## 它會告訴你什麼
+
+外掛大約每分鐘看一次 Multica 和你的 Hermes 看板。遇到下面的情況，它會寫到交代工作的那個對話：
+
+| 發生什麼事 | 它怎麼做 |
+|---|---|
+| 工單在等你決定，或做好等你看 | 等 5 分鐘。情況沒變，就把問題原文給你看。 |
+| 同上，但代理還在做，而且工單還沒標成 blocked 或 in review，或只是順帶提到你 | 等代理停下來才說。代理附了預覽連結而沒有提問的話，最多等 30 分鐘。 |
+| 整件工作做完 | 過 5 分鐘後通知一次。子工單不會逐一通知，你自己關掉的工單也不會。 |
+| 四張以上同一批的工單 | 最後一張做完時通知一次。十分鐘內一起開、標題到第一個數字為止開頭相同的，算同一批。 |
+| 代理碰到 Multica 的交接上限而停住 | 先請它們接續，接不上才告訴你。見[停住的工作](#停住的工作)。 |
+| 執行失敗、代理的額度用完，或它的機器離線 | 過 5 分鐘後告訴你原因。 |
+| 工作排到一小時以後才繼續 | 通知一次，寫明繼續的時間。 |
+| Hermes 看板卡停下來問你 | Hermes 本來就會送出訊息，外掛把問題原文放進同一則。 |
+
+同一個對話的幾件事會合成一則。對話剛有別的回覆時，外掛會等大約一分鐘。對話正在忙的話，它會等那則回覆跑完，最多十分鐘，之後就把訊息交給 Hermes 送達。
+
+安裝時就已經在等你的事，只會列在[看板](#看板)上。
+
+## 在對話裡回答
+
+在問題出現的那個對話回覆。外掛會把你的話寫成 Multica 上那個問題底下的留言，或寫到 Hermes 看板卡上並放行那張卡。工作就從那裡繼續。
+
+- **只有一題在等：** 簡短回覆就好，例如 `可以` 或 `ok`。
+- **有好幾題在等，或中間聊過別的事：** 寫出單號，例如 `LAB-12 可以`。三位數以上的單號可以只寫數字。
+- **在別的對話回答：** 也要寫單號。
+- **一則訊息回答好幾件：** 每一件都寫單號，例如 `LAB-12 可以，LAB-13 先不要`。
+
+每個寫回去的回答都有一則回執，開頭是 `Focus：`：
+
+```text
+Focus：已照你的話寫回 LAB-12：「可以」。builder 已經接手。
+```
+
+意思是你的話 `可以` 已經寫到 LAB-12，而且代理 `builder` 已經接手。還沒有代理開工的話，回執會照實說；過了三分鐘仍然沒有開工，你會再收到一則訊息。
+
+連不上 Multica 時，回執會說你的回答還沒寫回。外掛會繼續試，結果也會在對話裡告訴你。如果連得上 Multica，卻一直寫不進去，它會在一小時後放棄，並請你自己貼上。
+
+不會寫回的有：
+
+- 可能是在回好幾題的回覆。外掛會問你是哪一題。
+- 在講別的事的訊息。
+- 圖片和檔案，以及和它們一起送出的文字。請自己加到工單。
+- 已經不用回的問題。回執會說明。
+- 針對舊問題的回答，而工單後來又問了新的事。你會先看到新的問題。
+- 助理還在回覆時你送出的訊息。看起來像回答的話，外掛會說它沒有寫回。
+
+沒有回執，就表示外掛沒有寫回任何東西。助理如果說它寫了，外掛發現時會加一行說明沒有寫回。
+
+## 停住的工作
+
+Multica 會限制代理之間交接的次數，有單輪的，也有每日的。工單碰到這種上限而停住時，外掛會寫一則留言，請下一個代理接續。一張工單 24 小時內最多三次，接上了就不會在對話裡打擾你。
+
+遇到下面的情況，它會告訴你，並附上原因：
+
+- 三次都用完了；
+- 請求送出三分鐘後，還沒有代理開工；
+- 代理已經停用、額度用完，或它的機器離線。
+
+執行失敗的工作不會自動重來。它會告訴你，你可以回 `繼續`，讓它再請代理接一次，或直接寫要怎麼做。
+
+要關掉自動接續：
+
+```sh
+hermes -p default talaria-focus restart off
+```
+
+`restart on` 會再打開。兩者都在一分鐘內生效。不管開或關，回 `繼續` 都有用。
+
+## 看板
+
+外掛有一塊自己的 Hermes 看板，名稱是「Focus 等你處理」。上面列出它告訴過你、還沒處理完的事，以及找不到對話或符合的對話不只一個的事。
+
+- 事情處理完，卡片會自己拿掉。做完的工作多留一天。先暫停的工作留到它繼續為止。
+- 請在對話裡回答，不要寫在這些卡片上。
+- 你把卡片從看板拿掉，外掛就當作這件事結束了。之後問了新的事，才會再告訴你。
+- 讀不到 Multica 或 Focus 關著時，會多一張卡片說明這份清單停在什麼時候。
+
+## 安裝
+
+你需要 Hermes，而且它的 gateway 要在執行。看板派工也要由 gateway 執行；沒有把 `kanban.dispatch_in_gateway` 設成 `false` 就是這樣。要處理 Multica 的話，同一台機器上要有 `multica` 指令，並且已經登入（`multica login`）。
+
+裝在 default 這個 profile，背景工作在那裡執行：
+
+```sh
+hermes -p default plugins install 0t2/talaria-focus --enable
+```
+
+安裝程式會列出兩個設定，問要不要現在編輯。按 Enter 就保留預設。
+
+其他有對話要收訊息的 profile，也各執行一次同樣的指令，這裡以 `work` 為例：
+
+```sh
+hermes -p work plugins install 0t2/talaria-focus --enable
+```
+
+沒有裝外掛的 profile 收不到訊息，它的事只會列在看板上。
+
+Hermes 每天會檢查一次有沒有新版，並且自己裝上，除非你用 `hermes plugins auto-update off` 關掉。要固定在某一版，就加上 `--ref` 和那個 commit 的 40 個字元。
+
+要確認有沒有裝好，先在任一對話說一句話，等一分鐘，再執行：
+
+```sh
+hermes -p default talaria-focus status
+hermes -p default talaria-focus test
+```
+
+## 常用指令
+
+| 指令 | 作用 |
+|---|---|
+| `hermes -p default talaria-focus status` | 顯示有沒有在執行、上次檢查的時間、讀不讀得到 Multica、自動接續有沒有開，以及幾件事在等你 |
+| `hermes -p default talaria-focus off` | 暫時關掉 Focus，`on` 再打開 |
+| `hermes -p default talaria-focus restart off` | 只關掉自動接續，`on` 再打開 |
+| `hermes -p default talaria-focus test` | 兩分鐘內送一則測試訊息到你最近用過的對話 |
+
+**暫時關掉。** `off` 幾秒內生效，不用重新啟動。關著時不會有訊息，你的回答不會寫回，也不會自動接續。再執行 `on` 之後，還在等你的事會列在看板上，不會一件件補通知；這段時間做完的工作不補報。
+
+這兩個開關是一般的 Hermes 外掛設定，名稱是 `active` 和 `auto_restart`，會顯示外掛設定的 client 都能放成開關。所有 profile 都以 `default` 的設定為準。
+
+不要用 `hermes plugins disable` 來做這件事：執行中的 gateway 要重新啟動才會停用外掛。
+
+## 移除
+
+```sh
+hermes -p default talaria-focus uninstall
+```
+
+這會從每個 profile 移除外掛，連同它的看板、訂閱和資料。已經寫進 Multica 的留言會留著。中途斷了的話，執行它一開始印出的那一行，就會接著移除完。
+
+請用這個指令，不要用 `hermes plugins remove`，後者會留下看板和資料。
+
+## 它在你的機器上做什麼
+
+**在 Hermes 裡。** 它使用這些外掛 hook：`on_kanban_dispatch_tick`、`pre_llm_call`、`pre_tool_call`、`transform_llm_output`、`on_session_end`，以及 `llm_execution` middleware。其餘的事用看板工具和 `hermes`、`multica` 指令完成。它不更改 Hermes 本身。為了找到並讀取存下來的對話，它也會匯入幾個 Hermes 自己的 Python 模組，所以 Hermes 更新後，外掛可能也要跟著更新。
+
+**對你的對話。** 它會讀取對話，確認某件事是不是已經告訴過你。處理你的回答時，它會擋住對話裡的代理，不讓同一個回答再寫一次。它也不讓代理更動它的看板。
+
+**模型呼叫。** 它自己的通知不花模型呼叫。`可以`、`ok`、`A` 這類簡短回答也不用。較長、可能是回答的訊息，會由對話的模型做一次小的檢查，判斷是在回哪一題。一則訊息用較長的話回答好幾張工單時，可能每張各檢查一次。檢查的內容包含還在等的問題、助理上一則訊息的結尾和你的訊息。
+
+**在 Multica 上。** 它使用 `multica` 指令的登入，所以留言會顯示你的名字。它只寫兩種：
+
+- 你的回答，照你的原話。開頭的單號會拿掉，你從問題引用的段落會保留；
+- 一句固定的接續請求，寫給代理：`請接續你手上的這一步。`
+
+它不改工單狀態、不合併、不部署。Multica 裡的代理可能因為這些留言而開工，和你自己留言時一樣。
+
+**在 Hermes 看板卡上。** 它把你的回答留成留言，並放行那張卡。
+
+**資料。** 只有一個資料庫 `focus.db`，放在最上層 Hermes 主目錄（通常是 `~/.hermes`）的 `plugin-data` 底下，它自己的資料夾裡。裡面有標題、問題和你的回答，沒有登入資訊。
+
+**網路。** 除了 `multica` 和模型檢查，它不會把任何東西送到別處。沒有 `multica` 或從沒登入過時，它只處理 Hermes 看板。
+
+## 限制
+
+- **文字目前只有繁體中文。** 簡短回答看得懂中文和英文。
+- **對話是透過 Hermes 看板卡找到的。** 從那個對話交代的卡片，要寫到工單的單號，例如 `LAB-12`。沒有這樣的卡，或符合的對話不只一個，就只列在看板。外掛不會猜。
+- **工單要寫明需要你。** 要有代理的留言提及你、以 `[WAIT-HUMAN]` 開頭或指名問你，或是把工單交給你。只標成 blocked 而沒有這種留言的工單，不會通知。
+- **只支援 Hermes 的本機對話。** 從通訊平台回的話不會處理。
+- **同一張 Hermes 看板卡第二次問你時：** 你的回答會留在卡上，但要你自己到它的看板放行。
+- **Hermes 會遮掉看板卡留言裡像電話或金鑰的內容。** 發生時回執會告訴你。
+- **Gateway 要在執行。** 它停著的時候，不會檢查也不會送出任何東西。
+- **只用一個 Multica 登入，** 以及 `multica` 指令目前設定的工作區。
+- **不支援 Windows。** 它使用的檔案鎖在 Windows 上沒有。
+
+## 開發
+
+外掛是單純的 Python，只用標準函式庫和 Hermes 提供的東西，不需要 build。
+
+| 檔案 | 內容 |
+|---|---|
+| `rules.py`、`engine.py`、`links.py` | 什麼事需要你、該怎麼處理、屬於哪個對話 |
+| `worker.py` | 背景迴圈 |
+| `turns.py`、`answers.py`、`guard.py` | 對話的一輪裡發生什麼事，以及回答怎麼寫回 |
+| `multica.py`、`board.py`、`chats.py` | 存取 Multica、Hermes 看板和存下來的對話 |
+| `text.py` | 使用者讀到的每一句話 |
+| `core.py`、`ledger.py`、`cli.py` | 共用步驟、資料庫和指令 |
+
+## 專案狀態
+
+版本 0.1.0，第一個公開版本。在 Hermes 1.1.0 上測試過。
+
+## 致謝
+
+Talaria 的靈感來自 kaishi00 的 iOS 客戶端 [hermes-conduit](https://github.com/kaishi00/hermes-conduit)。它是獨立的專案，對照 Hermes 原生 API 從零實作：沒有共用 hermes-conduit 的程式碼，也不相容 Conduit 的外掛和通訊協定。名稱取自 Hermes 的飛翼涼鞋。[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 Nous Research 開發。
+
+## 授權
+
+與 [hermes-conduit](https://github.com/kaishi00/hermes-conduit) 相同，採用 [MIT](../LICENSE) 授權。這個外掛沒有內含任何第三方程式碼。

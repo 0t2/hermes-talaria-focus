@@ -1,0 +1,15 @@
+name: talaria-focus
+version: 0.1.0
+description: Tells you in the chat that ordered the work when it needs you or is done, and writes your answer back to Multica or the Hermes board.
+author: 0t2
+config_schema:
+  active:
+    type: bool
+    default: true
+    label: 通知和寫回
+    description: 關掉後幾秒內停止通知、寫回和自動接續，不用重新啟動。再打開時，中間還在等你的事只列在看板。以 default 的設定為準。
+  auto_restart:
+    type: bool
+    default: true
+    label: 自動接續
+    description: 代理交接被擋而停住時，自動請下一個代理接著做，每張工單 24 小時最多 3 次。以 default 的設定為準。

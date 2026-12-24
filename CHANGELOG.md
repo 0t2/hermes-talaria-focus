@@ -1,0 +1,9 @@
+# Changelog
+
+## [0.1.0] - 2026-12-24
+
+- First public version: tells you in the chat that ordered the work when a Multica issue or a Hermes card waits for you, is done or has stopped, and writes your answer back in your own words.
+- Asks agents to go on when a hand-off limit in Multica stopped them, at most three times per issue in 24 hours. `hermes talaria-focus restart off` switches this off.
+- Keeps the list of what still waits for you on its own Hermes board.
+- Can be switched off for a while without a restart: `hermes talaria-focus off` and `on`, or the plugin setting `active` in a client that shows plugin settings.
+- `hermes talaria-focus status`, `on`, `off`, `restart on|off`, `test` and `uninstall`.
