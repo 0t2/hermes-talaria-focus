@@ -118,11 +118,16 @@ def key(chat):
     return (chat["profile"], chat["chat_id"]) if chat else None
 
 
+def opening(issue, cards, now):
+    """The cards that were running when this issue was opened, and name it."""
+    return [c for c in cards if running(c, issue["created"]) and names(c, issue["code"], now)]
+
+
 def opener(issue, cards, now, parents=()):
     """(chat, how). The card that was running when the issue was opened and names it settles it. `parents` are the
     issues above this one, nearest first."""
     for step, one in enumerate((issue, *parents)):
-        first = [c for c in cards if running(c, one["created"]) and names(c, one["code"], now)]
+        first = opening(one, cards, now)
         chats = {key(c["chat"]): c["chat"] for c in first if c["chat"]}
         if len(chats) == 1:
             return next(iter(chats.values())), "parent" if step else "opened"
@@ -134,6 +139,16 @@ def opener(issue, cards, now, parents=()):
     if len(chats) == 1:
         return next(iter(chats.values())), "only"
     return None, "several" if chats else "none"
+
+
+def origin(issue, cards, now, items=()):
+    """The card and the chat that ordered an issue, each None unless it is certain. `items`: what Focus holds about it, as a
+    chat found earlier still counts when its cards were deleted."""
+    first, (chat, how) = opening(issue, cards, now), opener(issue, cards, now)
+    known = {key(i["chat"]): i["chat"] for i in items if i["chat"] and i["how"] in ("opened", "only", "parent")}
+    if how == "none" and not first and len(known) == 1:
+        chat = next(iter(known.values()))
+    return dict(card=first[0]["id"] if len(first) == 1 else None, chat=chat and dict(profile=chat["profile"], chat_id=chat["chat_id"]))
 
 
 def spoken(cards, code, start, end, now):

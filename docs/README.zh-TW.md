@@ -110,6 +110,8 @@ hermes -p default talaria-focus restart off
 - 你把卡片從看板拿掉，外掛就當作這件事結束了。之後問了新的事，才會再告訴你。
 - 讀不到 Multica 或 Focus 關著時，會多一張卡片說明這份清單停在什麼時候。
 
+同一塊看板上還有八張「最近的工作」。那是給 Talaria App 讀的資料：Multica 上卡住、有在做和七天內做完的工單，以及每張的經過。它們不會通知，也不用處理。拿掉的話，外掛會再放回來。
+
 ## 安裝
 
 **TL;DR**：每個有對話要收訊息的 profile 執行一行指令。或是把[下面的 prompt](#讓你的-hermes-來設定) 交給你的 Hermes。
@@ -249,6 +251,7 @@ hermes -p default talaria-focus uninstall
 | `worker.py` | 背景迴圈 |
 | `turns.py`、`answers.py`、`guard.py` | 對話的一輪裡發生什麼事，以及回答怎麼寫回 |
 | `multica.py`、`board.py`、`chats.py` | 存取 Multica、Hermes 看板和存下來的對話 |
+| `recent.py` | 給 Talaria App 讀的 Multica 近況 |
 | `text.py` | 使用者讀到的每一句話 |
 | `core.py`、`ledger.py`、`cli.py` | 共用步驟、資料庫和指令 |
 

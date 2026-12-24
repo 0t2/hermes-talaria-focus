@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS answers(
   submission TEXT PRIMARY KEY, item TEXT, words TEXT, at REAL, chat TEXT, parent TEXT, comment TEXT, run TEXT, state TEXT, note TEXT, seen REAL,
   failed REAL, told REAL, busy REAL, follows TEXT);
 CREATE TABLE IF NOT EXISTS routes(card TEXT PRIMARY KEY, chat TEXT);
+CREATE TABLE IF NOT EXISTS recent(id TEXT PRIMARY KEY, at REAL, detail TEXT);
 """
 # new: held back until it has lasted. told: Hermes said it. listed: on the board only. sent: said in the chat. restarted: Focus let it go on.
 # items.shown is what the chat last saw of a question, {comment, preview, gist}. items.was is the state before it was closed.
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS routes(card TEXT PRIMARY KEY, chat TEXT);
 # answers.follows is the answer to the same matter that was being written when this one came.
 # meta own:<chat_id> lists what the plugin itself said in the chat's newest answer. meta numbers:<chat_id> is {number: item key} of the last
 # numbered list that it showed there.
+# recent.detail is a row of recent.py, one for each issue. meta pages is {page: [card, mark of the words on it]} of the data cards for the apps.
 OPEN = ("new", "told", "listed", "sent", "restarted")
 
 

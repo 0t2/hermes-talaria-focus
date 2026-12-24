@@ -20,6 +20,13 @@ def clean(text):
     return re.sub(r"(?m)^[ \t]*#+[ \t]*(.+?)[ \t]*$", r"**\1**", text)
 
 
+def plain(text):
+    """One line without any marks. Links stay as bare addresses."""
+    text = re.sub(r"!\[([^\]\n]*)\]\([^)\s]*\)", r"\1", clean(text))
+    text = re.sub(r"\[([^\]\n]*)\]\(([^)\s]*)\)", lambda m: m[1] if not m[2].startswith("http") else m[2] if m[1] in ("", m[2]) else f"{m[1]} {m[2]}", text)
+    return " ".join(re.sub(r"\*\*|~~|`+|<(?=https?://)|(?<=\S)>(?=\s|$)|(?m:^[ \t]*(?:>|[-*][ \t]))", "", text).split())
+
+
 def front(text, room):
     cut = max(text.rfind("\n\n", 0, room), text.rfind("\n", 0, room))
     return text[:cut if cut > room // 2 else room].rstrip()
@@ -108,6 +115,20 @@ def told_in(item, said):
 def listed_in(item, said):
     """This message asks which of several matters was meant, and the item is one of them."""
     return said.startswith(SIGN) and bool(re.search(r"\n(?:-|\d+\.) " + re.escape(head(item)), said))
+
+
+def handed(names, said):
+    """A step in which work goes to somebody else."""
+    if not names:
+        return said
+    for name in names:
+        said = said.removeprefix("@" + name).lstrip(" ,，、:：")
+    return f"交給 {'、'.join(dict.fromkeys(names))}" + ("：" + said if said else "")
+
+
+def data(n, count):
+    """The title of a card that only the apps read."""
+    return f"最近的工作 {n}/{count}（給 Talaria App 顯示用，不用處理）"
 
 
 BATCH = "這是同一批最後做完的一張，整批都結束了。"

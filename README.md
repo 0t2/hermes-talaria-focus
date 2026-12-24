@@ -110,6 +110,8 @@ The plugin keeps a Hermes board named `Focus 等你處理` ("Focus, waiting for 
 - Taking a card off the board closes the matter for the plugin. You hear about it again only when something new is asked.
 - When Multica cannot be read, or Focus is switched off, an extra card says how old the list is.
 
+The same board also holds eight cards named `最近的工作` ("Recent work"). They are data for the Talaria apps: the Multica issues that are stuck, under way or were finished in the last seven days, and the course of each. They send no messages and need nothing from you. If you remove them, the plugin puts them back.
+
 ## Install
 
 **TL;DR:** one command for each profile whose chats should get messages. Or give [the prompt below](#let-your-hermes-set-it-up) to your Hermes.
@@ -250,6 +252,7 @@ The plugin is plain Python. It uses the standard library and what Hermes provide
 | `worker.py` | The background loop |
 | `turns.py`, `answers.py`, `guard.py` | What happens inside a chat turn, and how an answer is written back |
 | `multica.py`, `board.py`, `chats.py` | Access to Multica, the Hermes boards and stored chats |
+| `recent.py` | Recent Multica work, as data for the Talaria apps |
 | `text.py` | Every sentence the user reads |
 | `core.py`, `ledger.py`, `cli.py` | Shared steps, the database and the commands |
 

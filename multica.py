@@ -34,7 +34,7 @@ ENDED = ("completed", "failed", "cancelled")
 PARTS = {"timeline": ("issue", "timeline"), "runs": ("issue", "runs"), "wakeups": ("issue", "wakeup", "list")}
 MOVES = ("status_changed", "duplicate_unmarked")      # taking the mark off can move the status and is then the only row for it
 UNSHOWN = "multica shows an issue but not its history"
-HISTORY = ("since", "mover", "comments", "handoffs", "runs", "wakeups")             # what the lists do not tell
+HISTORY = ("since", "mover", "moves", "comments", "handoffs", "runs", "wakeups")             # what the lists do not tell
 
 
 class Down(Exception):
@@ -224,7 +224,7 @@ class Multica:
                     status=self._status(row), since=seconds(row["updated_at"]), mover="", created=seconds(row["created_at"]),
                     assignee=dict(type=row["assignee_type"] or "", id=row["assignee_id"] or ""), parent=row["parent_issue_id"] or "",
                     blockers=held or ["?"] * bool(row["blocked_count"]),      # counted, but in a project we may not see
-                    children=[], revision=row["revision"], comments=[], handoffs=[], runs=[], wakeups=[])
+                    children=[], revision=row["revision"], moves=[], comments=[], handoffs=[], runs=[], wakeups=[])
 
     def _fill(self, record, part, rows):
         if part == "runs":
@@ -236,6 +236,8 @@ class Multica:
             move = next((r for r, d in reversed(acts) if r["action"] in MOVES and self._kinds.get(d.get("to"), d.get("to")) == record["status"]), None)
             own = bool(move) and move["actor_type"] == "member" and move["actor_id"] != self.me()["id"]           # a colleague is not the user
             record.update(since=seconds(move["created_at"]) if move else record["created"], mover="other" if own else move["actor_type"] if move else "")
+            record["moves"] = [dict(at=seconds(r["created_at"]), by=r["actor_id"], name=r.get("actor_name") or names.get(r["actor_id"], {}).get("name", ""),
+                                    to=self._kinds.get(d.get("to"), d.get("to"))) for r, d in acts if r["action"] in MOVES]
             record["comments"] = [dict(id=r["id"], at=seconds(r["created_at"]), who=r["actor_type"], by=r["actor_id"],
                                        name=r.get("actor_name") or names.get(r["actor_id"], {}).get("name", ""), text=r.get("content") or "",
                                        parent=r.get("parent_id") or "") for r in rows if r["type"] == "comment" and not r.get("deleted_at")]

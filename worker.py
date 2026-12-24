@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from . import answers, board, chats, engine, links, rules, text
+from . import answers, board, chats, engine, links, recent, rules, text
 from .multica import Down, Missing
 from .turns import told
 
@@ -49,6 +49,7 @@ class Worker(threading.Thread):
         self.facts, self.held, self.ran = {}, {}, {}    # what is known of profiles; chat -> since when a message waits for it, when a turn last ran
         self.asked, self.next = set(), 0                # chats that a message waits for in this pass, and when the first of them is quiet
         self.boot = self.back = self.swept = 0          # start of this worker; since when Multica can be read; the last look for what is gone
+        self.linked = 0                                 # the reading of the boards that the origins of the issues were last looked up in
         self.source = self.engine = None
         self.reachable = False
 
@@ -148,6 +149,8 @@ class Worker(threading.Thread):
         self.alone("messages", self.settle, time.time())
         self.alone("own board", self.tidy, time.time())
         self.alone("sign", self.sign, time.time())
+        if self.reachable and self.boards.full:         # without the cards nobody knows who ordered what
+            self.alone("recent", self.recent, now)
         self.held = {k: at for k, at in self.held.items() if k in self.asked}
         led.set("pass", time.time())
 
@@ -648,3 +651,26 @@ class Worker(threading.Thread):
         elif card and self.reachable:
             self.boards.drop(card)
             led.set("sign", None)
+
+    def recent(self, now):
+        """What happened lately on Multica, on data cards for the Talaria apps. Everything comes from what this pass has read anyway."""
+        led, source, held = self.led, self.source, {}
+        for item in led.open_items():
+            held.setdefault(item["ref"], []).append(item)
+        before = {r["id"]: r["detail"] for r in led.rows("SELECT * FROM recent")}
+        names = {one: who["name"] for one, who in source.agents().items()}
+        rows = recent.renew(before, source.issues, source.unread, source.gone, held, names, source.me(), now)
+        cards, news = list(self.boards.cards.values()), self.boards.full != self.linked
+        for one in recent.groups(rows):
+            issue, row = source.issues.get(one), rows[one]
+            open_ = row["state"] != "done" and not (row["card"] and row["chat"])        # a look through every card takes a while
+            if issue and (one not in before or news and open_ or now - issue["created"] < engine.LATE):
+                rows[one] = row | links.origin(issue, cards, now, held.get(one, ()))
+        self.linked = self.boards.full
+        with led.write() as db:
+            for one in before.keys() - rows.keys():
+                db.execute("DELETE FROM recent WHERE id=?", (one,))
+            for one, row in rows.items():
+                if row != before.get(one):
+                    led.save("recent", id=one, at=row["at"], detail=row)
+        self.boards.publish(recent.pages(rows, now))

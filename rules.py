@@ -1,7 +1,7 @@
 """Decides what needs the user. Plain records in, findings out. No reading, no writing, no clock.
 
 An issue is a dict: id, code, title, url, status, since, mover, created, assignee{type,id}, parent, blockers[], children[],
-comments[{id,at,who,by,name,text,parent}], handoffs[{id,at,by,kind,reason,to,comment}],
+moves[{at,by,name,to}], comments[{id,at,who,by,name,text,parent}], handoffs[{id,at,by,kind,reason,to,comment}],
 runs[{id,agent,runtime,at,ended,state,reason,leader,trigger[]}], wakeups[{id,kind,next,expires}].
 Lists are in time order and times are Unix seconds. `me` is {id, name}: the person who owns the Multica sign-in.
 """

@@ -1,11 +1,14 @@
 """The Hermes boards through their public doors: the kanban tools for reading, the `hermes kanban` command for the rest."""
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+
+from . import text
 
 BOARD, NAME = "talaria-focus", "Focus 等你處理"
 OPEN = ("triage", "todo", "scheduled", "ready", "running", "review", "blocked")
@@ -172,6 +175,7 @@ class Boards:
             db.execute("UPDATE items SET card=NULL")
             db.execute("UPDATE notices SET old=TRIM(IFNULL(old,'')||' '||card), card=NULL WHERE card IS NOT NULL")
             self.ledger.set("sign", None)
+            self.ledger.set("pages", None)
 
     def add(self, key, title, body):
         """A waiting card that wakes nobody. The same key gives the same card."""
@@ -226,6 +230,44 @@ class Boards:
     def rewrite(self, one, title, body):
         """Other words on a card. That rings nowhere."""
         kanban("edit", one, f"--title={title[:200]}", f"--body={body}")
+
+    def publish(self, bodies):
+        """The data cards that only the apps read. One that shows the same already costs no command, and one that was taken away is made anew."""
+        shown, faults = set(), []
+        if self.ledger.get("pages"):
+            try:
+                shown = {row["id"] for row in self.ask("kanban_list", board=BOARD, status="blocked", limit=200)["tasks"]}
+            except Refused as e:
+                if not GONE.search(str(e)):
+                    raise
+                self.there = 0
+                self.ensure()
+        for n, body in enumerate(bodies):
+            with noted(faults):
+                self.page(n, len(bodies), body, shown)
+        if faults:
+            raise faults[0]
+
+    def page(self, n, count, body, shown):
+        known, title = self.ledger.get("pages") or {}, text.data(n + 1, count)
+        mark = hashlib.sha256((title + body).encode()).hexdigest()[:16]
+        one, old = known.get(str(n)) or (None, "")
+        if one and one not in shown:                                # archived, deleted or moved, or the list was too long
+            got = self.own(one)
+            if not got or got["task"]["status"] != "blocked":
+                if got:
+                    self.drop(one)
+                one = None
+        if one and old == mark:
+            return
+        if one:
+            self.rewrite(one, title, body)
+        else:
+            one = self.add(f"focus:recent:{n}", title, body)
+            got = self.own(one)
+            if got and got["task"]["body"] != body:                 # the same key gave a card from before, and it shows older words
+                self.rewrite(one, title, body)
+        self.ledger.set("pages", (self.ledger.get("pages") or {}) | {str(n): [one, mark]})
 
     def mute(self, one, chat):
         """No more wakes from this card."""
