@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import talaria_focus
-from talaria_focus import answers, chats, links, rules, text, turns, worker
+from talaria_focus import answers, board, chats, links, rules, text, turns, worker
 from talaria_focus.multica import Down
 from tests.test_plugin_answers import BEA, CHAT, CY, NOT_WRITTEN, NOT_YET, NOW, OTHER, WRITTEN, Case as Machine, module, verdict
 from tests.test_plugin_rules import comment, issue, run
@@ -70,7 +70,7 @@ class Stage(Machine):
         self.addCleanup(stubs.stop)
         self.turns = turns.Turns(self.focus)
         self.stored = []                    # (when, what the assistant wrote in this chat)
-        stored = patch.object(turns, "chats", types.SimpleNamespace(answers=lambda chat, since: [said for at, said in self.stored if at >= since and chat["chat_id"] == CHAT["chat_id"]]))
+        stored = patch.object(turns, "chats", types.SimpleNamespace(answers=lambda chat, since: [text.unled(said) for at, said in self.stored if at >= since and chat["chat_id"] == CHAT["chat_id"]]))
         stored.start()
         self.addCleanup(stored.stop)
 
@@ -128,9 +128,110 @@ class Stage(Machine):
         self.hermes.event(one, kind, status, summary="ok")
         return wake(one, what=kind)
 
+    def assertReported(self, got, said="好的，我來看看。", what="做完了：LAB-1 的準備工作", one="t_0000beef"):
+        """The agent's own words, behind one line with the mark."""
+        self.assertEqual((got.calls, got.said, got.said.count(text.NEWS)), (1, f"Focus · 看板卡 {one} {what}\n\n{said}", 1))
+
     def assertUntouched(self, got):
         """The model answered, once, and its request and its answer are as they were."""
         self.assertEqual((got.calls, got.said, self.source.posts), (1, "好的，我來看看。", []))
+
+
+class Scheduled(Stage):
+    """The report of a scheduled task, in its own run or in the Bot Chat that gets the output of a script."""
+    OUTPUT = '[Cronjob "{name}" output — scheduled job, not the user. Review it, act on anything that needs action, and summarize for the chat.]\n\nBackup finished: 12 files.'
+
+    def setUp(self):
+        super().setUp()
+        self.job, self.quiet = None, ("[SILENT]", "NO_REPLY")
+        self.focus.ctx.current_cron_execution = lambda: self.job
+        stubs = patch.dict(sys.modules, {"agent.memory_cron_retention": module("agent.memory_cron_retention", cron_reply_is_undelivered=lambda said: any(line in self.quiet for line in said.splitlines()))})
+        stubs.start()
+        self.addCleanup(stubs.stop)
+
+    def ran(self, model="12 files are safe.", name="Daily backup", **more):
+        """A run of its own: a chat that belongs to nobody."""
+        self.job = types.SimpleNamespace(job_id="0123456789ab", job_name=name)
+        try:
+            with patch.dict(self.env, HERMES_SESSION_PLATFORM="", HERMES_SESSION_CHAT_ID=""), patch.dict(self.who, source=""):
+                return self.turn("[IMPORTANT: You are running as a scheduled cron job.]", model=model, **more)
+        finally:
+            self.job = None
+
+    def handed(self, model="12 files are safe.", name="Daily backup", kind="internal_notification", **more):
+        """The output of a script, in the Bot Chat."""
+        with patch.dict(self.who, source="cli"):
+            return self.turn(self.OUTPUT.format(name=name), model=model, display_kind=kind, **more)
+
+    def test_a_line_with_the_mark_and_the_name(self):
+        for how in (self.ran, self.handed):
+            with self.subTest(how.__name__):
+                got = how()
+                self.assertEqual((got.calls, got.said), (1, "Focus · 排程「Daily backup」：\n12 files are safe."))
+                self.assertEqual(how("# Report\n\n- one\n").said, "Focus · 排程「Daily backup」：\n# Report\n\n- one")
+        self.assertEqual(self.turns.jobs, {})
+
+    def test_names(self):
+        for how in (self.ran, self.handed):
+            for name, line in (("x" * 90, "Focus · 排程「" + "x" * 59 + "…」："), ('The "big" one\nof 「two」', 'Focus · 排程「The "big" one of 「two」」：'), ("", "Focus · 排程結果：")):
+                with self.subTest(how.__name__, name=name):
+                    said = how(name=name).said
+                    self.assertEqual((said, text.unled(said)), (line + "\n12 files are safe.", "12 files are safe."))
+        self.assertTrue(self.ran(name="0123456789ab").said.startswith("Focus · 排程結果：\n"))       # Hermes puts the id where a task has no name
+
+    def test_what_hermes_must_find_as_it_is(self):
+        """Behind a line of ours Hermes would deliver silence, and count a failed run as a good one."""
+        for how in (self.ran, self.handed):
+            for said in ("[SILENT]", "Nothing new.\nNO_REPLY", "[CRON_FAILURE]\nThe disk is full.", "[CRON_FAILURE]"):
+                with self.subTest(how.__name__, said=said):
+                    self.assertEqual(how(said).said, said)
+                    self.assertEqual(how("Focus · 排程「Daily backup」：\n" + said).said, said)
+        self.assertTrue(self.ran("The log says [CRON_FAILURE].").said.startswith(text.NEWS))
+
+    def test_a_model_that_repeats_the_line(self):
+        for said in ("Focus · 排程「Daily backup」：\n12 files are safe.", "Focus · 排程「Another one」：\n\n12 files are safe.", "Focus · 12 files are safe."):
+            for how in (self.ran, self.handed):
+                with self.subTest(how.__name__, said=said):
+                    self.assertEqual(how(said).said, "Focus · 排程「Daily backup」：\n12 files are safe.")
+
+    def test_turns_that_get_no_line(self):
+        def check(how):
+            self.assertEqual(how().said, "12 files are safe.")
+        for how in (self.ran, self.handed):
+            with self.subTest(how.__name__):
+                for more in (dict(child=True), dict(fork="background_review")):
+                    with patch.dict(self.who, more):
+                        check(how)
+                with patch.object(type(self.focus), "on", False):
+                    check(how)
+                with patch.object(self.focus, "stopped", lambda: True):
+                    check(how)
+                with patch.dict(sys.modules, {"agent.memory_cron_retention": None}):      # a Hermes that does not tell silence apart
+                    check(how)
+        self.assertEqual(self.handed(kind=None).said, "12 files are safe.")                # the user has pasted it
+        self.assertUntouched(self.turn("[Cronjob] is what I call it"))
+        del self.focus.ctx.current_cron_execution                                          # a Hermes that does not name the run
+        check(self.ran)
+
+    def test_it_is_not_the_user(self):
+        """An open question stays open whatever the task says, and the user's next words still answer it."""
+        self.sent(self.question())
+        self.woken(wake(OWN, "talaria-focus"))
+        for how in (self.ran, self.handed):
+            got = how("可以")
+            self.assertEqual((got.calls, got.said, self.source.posts), (1, "Focus · 排程「Daily backup」：\n可以", []))
+        got = self.ran(tools=[("kanban_comment", dict(board="talaria-focus", task_id=OWN, body="x"))])
+        self.assertEqual(got.refused, [text.MINE])                                         # the board of Focus is closed to it as well
+        self.turn("LAB-1 可以")
+        self.assertEqual(len(self.source.posts), 1)
+
+    def test_the_line_is_not_what_the_agent_said(self):
+        said = self.handed(name="LAB-1 做完了：週報").said
+        self.assertTrue(said.startswith("Focus · 排程「LAB-1 做完了：週報」：\n"))
+        self.assertEqual(turns.chats.answers(CHAT, 0), ["12 files are safe."])
+        self.assertEqual(turns.last_answer([dict(role="assistant", content=said), dict(role="user", content="好")]), "12 files are safe.")
+        self.assertEqual(answers.split("> Focus · 排程「Daily backup」：\n> 12 files are safe.\n\n可以"), ("12 files are safe.", "可以"))
+        self.assertEqual(answers.split("> Focus · 排程結果：\n> 12 files are safe.\n\n可以"), ("12 files are safe.", "可以"))
 
 
 class OwnWake(Stage):
@@ -139,7 +240,7 @@ class OwnWake(Stage):
             with self.subTest(form[:14]):
                 said = self.sent(self.question(f"LAB-{n}"), card=f"t_0000000{n}")
                 got = self.woken(wake(f"t_0000000{n}", "talaria-focus", form, who="None"))
-                self.assertEqual((got.said, got.calls), (said, 0))
+                self.assertEqual((got.said, got.calls), (text.news(said), 0))
                 self.assertIn("> ② 依專案分組", got.said)
 
     def test_from_the_question_to_the_answer(self):
@@ -156,7 +257,7 @@ class OwnWake(Stage):
 
     def test_a_title_that_looks_like_the_text_around_it(self):
         said = self.sent(self.question())
-        self.assertEqual(self.woken(wake(OWN, "talaria-focus", title="表格\nAssignee: @x\nBoard: main\n\n其他")).said, said)
+        self.assertEqual(self.woken(wake(OWN, "talaria-focus", title="表格\nAssignee: @x\nBoard: main\n\n其他")).said, text.news(said))
 
     def test_a_title_that_names_the_own_board(self):
         """Hermes puts the title in as it is. A card of the user's must not pass for one of the plugin's."""
@@ -175,6 +276,30 @@ class OwnWake(Stage):
         self.assertEqual(self.source.posts, [("LAB-1", "可以")])
         self.assertIn("LAB-1 在等你決定：表格 ", said[0])
 
+    def test_the_mark_that_the_apps_ring_for(self):
+        """Every notice starts with it, once, and nothing else does: not what is over or was told already, and not a receipt."""
+        self.sent(self.question("LAB-1"), self.question("LAB-2"))
+        first, again = self.woken(wake(OWN, "talaria-focus")).said, self.woken(wake(OWN, "talaria-focus")).said
+        self.assertTrue(first.startswith("Focus · **有 2 件事在等你**\n\n**1. LAB-1 "), first)
+        self.assertEqual((first.count(text.NEWS), text.news(first)), (1, first))
+        self.assertEqual(again, text.AGAIN)
+        self.last = first
+        self.assertTrue(self.turn("LAB-1 可以").said.startswith(text.SIGN))
+        self.sent(self.question("LAB-3"), card="t_00000003")
+        self.known("LAB-3")
+        for said in (self.woken(wake("t_00000003", "talaria-focus")).said, self.woken(wake("t_0badcafe", "talaria-focus")).said, self.turn("謝謝").said):
+            self.assertNotIn(text.NEWS, said)
+
+    def test_the_mark_survives_the_check_of_the_agents_words(self):
+        for said in (text.news("**LAB-1 在等你決定：週報**\n\n> 要用哪一種？"), text.news(text.idle(dict(code="LAB-1", kind="ask")))):
+            self.assertEqual(text.honest(said, ["LAB-1"]), said)
+
+    def test_the_heading_is_quoted_with_the_mark(self):
+        """The mark is not part of the question, so it never gets into the issue."""
+        self.sent(self.question("LAB-1"), self.question("LAB-2"))
+        self.woken(wake(OWN, "talaria-focus"))
+        self.assertEqual(answers.split("> Focus · **LAB-1 在等你決定\n\n可以"), ("**LAB-1 在等你決定", "可以"))
+
     def test_a_card_nobody_knows(self):
         got = self.woken(wake("t_0badcafe", "talaria-focus"))
         self.assertEqual((got.said, got.calls), (text.OLD, 0))
@@ -184,7 +309,7 @@ class OwnWake(Stage):
         said = self.sent(self.question())
         with self.focus.ledger() as led:
             led.db.execute("UPDATE notices SET old='t_00000008 t_00000009'")
-        self.assertEqual(self.woken(wake("t_00000008", "talaria-focus")).said, said)
+        self.assertEqual(self.woken(wake("t_00000008", "talaria-focus")).said, text.news(said))
         for one in ("t_00000009", OWN):
             got = self.woken(wake(one, "talaria-focus"))
             self.assertEqual((got.said, got.calls), (text.AGAIN, 0))
@@ -210,7 +335,7 @@ class OwnWake(Stage):
         got = self.woken(wake(OWN, "talaria-focus"))
         self.assertIn("LAB-2 在等你決定", got.said)
         self.assertNotIn("LAB-1", got.said)
-        self.assertEqual(self.rows("SELECT text FROM notices")[0]["text"], got.said)              # what the worker looks for in the chat
+        self.assertEqual(text.news(self.rows("SELECT text FROM notices")[0]["text"]), got.said)              # what the worker looks for in the chat
         self.assertIn(WRITTEN, self.turn("③").said)                             # only LAB-2 offers that
 
     def test_both_were_told_meanwhile(self):
@@ -253,13 +378,13 @@ class OwnWake(Stage):
                 key = self.noticed(issue(f"LAB-{n}", "done", since=NOW - 400, title="週報"))
                 said = self.sent(key, card=f"t_0000001{n}")
                 self.stored.append((NOW - 30, stands.format(n)))
-                self.assertEqual(self.woken(wake(f"t_0000001{n}", "talaria-focus")).said, said if news else text.AGAIN)
+                self.assertEqual(self.woken(wake(f"t_0000001{n}", "talaria-focus")).said, text.news(said) if news else text.AGAIN)
 
     def test_told_before_it_was_asked(self):
         """An old message about the same issue is not this question."""
         said = self.sent(self.question())
         self.stored.append((NOW - 5000, "LAB-1 在問週報要用哪一種排法，你看呢？"))
-        self.assertEqual(self.woken(wake(OWN, "talaria-focus")).said, said)
+        self.assertEqual(self.woken(wake(OWN, "talaria-focus")).said, text.news(said))
 
     def test_a_matter_that_moved_to_a_later_notice(self):
         self.sent(self.question("LAB-1"), self.question("LAB-2"))
@@ -271,14 +396,14 @@ class OwnWake(Stage):
         """Better twice than never."""
         said = self.sent(self.question())
         with patch.object(turns.chats, "answers", side_effect=OSError("disk")), self.assertLogs("talaria-focus", "WARNING"):
-            self.assertEqual(self.woken(wake(OWN, "talaria-focus")).said, said)
+            self.assertEqual(self.woken(wake(OWN, "talaria-focus")).said, text.news(said))
 
     def test_finished_work_is_still_news_later(self):
         """It leaves the list by its age."""
         said = self.sent(self.noticed(issue("LAB-1", "done", since=NOW - 400, title="週報", comments=[comment(NOW - 401, "寫好了。")])))
         with self.focus.ledger() as led:
             self.focus.engine(led).close(led.open_items()[0], NOW, "old")
-        self.assertEqual(self.woken(wake(OWN, "talaria-focus")).said, said)
+        self.assertEqual(self.woken(wake(OWN, "talaria-focus")).said, text.news(said))
 
     def test_a_message_without_a_matter(self):
         with self.focus.ledger() as led:
@@ -311,6 +436,7 @@ class NativeWake(Stage):
             self.stored.clear()
             got = self.woken(self.ask(form=form))
             self.assertEqual(got.calls, 0)
+            self.assertTrue(got.said.startswith(f"Focus · **看板卡 {self.ONE} 在等你決定："), got.said)
             for part in ("看板卡 " + self.ONE, "> 要寄給誰？", "> 名單有兩份：① 全部 ② 主管", "在這裡回一句"):
                 self.assertIn(part, got.said)
 
@@ -341,17 +467,117 @@ class NativeWake(Stage):
         self.assertUntouched(self.woken(words))
 
     def test_what_is_no_question_stays_with_the_agent(self):
-        self.assertUntouched(self.woken(self.ask(kind="capability")))
-        self.assertUntouched(self.woken(self.news()))
+        self.assertReported(self.woken(self.ask(kind="capability")), what="停住了：整理週報", one=self.ONE)
+        self.assertReported(self.woken(self.news()))
+        for kind, status in (("gave_up", "blocked"), ("block_loop_detected", "triage"), ("timed_out", "ready"), ("crashed", "ready"), ("crashed", "running"),
+                             ("review_requested", "review"), ("changes_requested", "ready")):
+            with self.subTest(kind, status=status):
+                one = f"t_{len(self.hermes.cards):08}"
+                got = self.woken(self.news(one, kind, status))
+                if kind == "block_loop_detected":                               # it asks a second time
+                    self.assertTrue(got.said.startswith(f"Focus · **看板卡 {one} 在等你決定："), got.said)
+                elif status == "blocked":
+                    self.assertReported(got, what="停住了：LAB-1 的準備工作", one=one)
+                else:                                                           # Hermes tries again, or somebody else goes on
+                    self.assertUntouched(got)
         self.assertUntouched(self.woken(wake("t_0badcafe")))
         self.assertUntouched(self.woken("[kanban] something else"))
+        self.assertUntouched(self.turn(self.news()))                            # the user has pasted it
+
+    def test_a_question_behind_the_report_of_a_card_that_goes_on(self):
+        """Nothing is over with the card, but the question waits for the user."""
+        self.question()
+        got = self.woken(self.news(kind="timed_out", status="ready"), model="它會再試一次。")
+        self.assertTrue(got.said.startswith("Focus · LAB-1 也在等你，寫在這則的最後。\n\n它會再試一次。\n\n**LAB-1 在等你決定："), got.said)
+        self.assertEqual(got.said.count(text.NEWS), 1)
+        self.assertTrue(text.unled(got.said).startswith("它會再試一次。"))
+        self.judge.answer = verdict(1, "可以")
+        self.assertIn(WRITTEN, self.turn("可以").said)
+        self.assertEqual(self.woken(self.news("t_0000bee5", "crashed", "ready"), model="Focus · 它會再試一次。").said, "它會再試一次。")       # no mark of the model's own making
+
+    def test_a_question_told_in_the_report_of_a_card_that_goes_on(self):
+        """No notice follows, as the chat has heard it. So this reply has to ring, whatever the card does."""
+        said = "它會再試一次。LAB-1 在問週報要用哪一種排法。"
+        for n, (kind, status) in enumerate((("timed_out", "ready"), ("crashed", "running"), ("review_requested", "review"), ("changes_requested", "ready")), 1):
+            with self.subTest(kind):
+                self.stored.clear()
+                key = self.question(f"LAB-{n}")
+                words = said.replace("LAB-1", f"LAB-{n}")
+                got = self.woken(self.news(f"t_0000bee{n}", kind, status, names=f"LAB-{n}"), model=words)
+                self.assertEqual((got.said, got.said.count(text.NEWS)), (f"Focus · LAB-{n} 在等你，寫在這則裡。\n\n{words}", 1))
+                self.assertEqual((text.unled(got.said), turns.chats.answers(CHAT, 0)), (words, [words]))
+                self.assertEqual(self.rows(f"SELECT state FROM items WHERE key='{key}'"), [dict(state="told")])
+                self.assertFalse(any("Focus · " in str(r["value"]) for r in self.rows("SELECT value FROM meta WHERE key LIKE 'own:%'")))
+        self.turn("LAB-4 可以")
+        self.assertEqual(self.source.posts, [("LAB-4", "可以")])
+        self.assertEqual(answers.split("> Focus · LAB-4 在等你，寫在這則裡。\n\n可以"), ("", "可以"))
+
+    def test_one_question_told_and_one_left_out(self):
+        self.question("LAB-1")
+        self.question("LAB-2", "上線時間？\n\n① 今天\n② 下週一早上\n③ 月底")
+        got = self.woken(self.news(kind="timed_out", status="ready", names="LAB-1、LAB-2"), model="LAB-1 在問週報要用哪一種排法。")
+        self.assertTrue(got.said.startswith("Focus · LAB-1、LAB-2 在等你，寫在這則裡。\n\nLAB-1 在問週報要用哪一種排法。\n\n**LAB-2 在等你決定："), got.said)
+        self.assertEqual(got.said.count(text.NEWS), 1)
+
+    def test_a_long_title_over_several_lines(self):
+        self.hermes.card(self.ONE, title="週報\n\n" + "很長" * 60)
+        self.hermes.event(self.ONE, "completed", "done", summary="ok")
+        first, rest = self.woken(wake(self.ONE), model="# 報告\n\n- 一").said.split("\n\n", 1)
+        self.assertEqual((rest, first.endswith("…"), len(first) < 100, text.unled(first)), ("# 報告\n\n- 一", True, True, ""))
+
+    def test_boards_that_focus_owns(self):
+        """Nothing on them is the user's own work, whatever they are called later."""
+        self.assertEqual([board.ours(b) for b in ("talaria-focus", "talaria-focus-other", "main", "default", "talaria-focused")], [True, True, False, False, False])
+        self.hermes.card(self.ONE)
+        self.hermes.event(self.ONE, "completed", "done", summary="ok")
+        for slug in ("talaria-focus", "talaria-focus-other"):
+            got = self.woken(wake(self.ONE, slug))
+            self.assertEqual((got.calls, got.said), (0, text.OLD))
+
+    def test_an_agent_that_chooses_silence(self):
+        """Hermes keeps such an answer to itself, so there is nothing to ring for. An open question still is."""
+        with patch.dict(sys.modules, {"gateway.response_filters": module("gateway.response_filters", is_intentional_silence_response=lambda said: said.strip() == "NO_REPLY")}):
+            self.assertEqual(self.woken(self.news(), model="NO_REPLY").said, "NO_REPLY")
+            self.question()
+            got = self.woken(self.news("t_0000bee2"), model="NO_REPLY")
+        self.assertTrue(got.said.startswith("Focus · 看板卡 t_0000bee2 做完了：LAB-1 的準備工作。LAB-1 也在等你，寫在這則的最後。\n\n**LAB-1 在等你決定："), got.said)
+
+    def test_a_model_that_repeats_the_line(self):
+        """It has seen the line above its earlier reports."""
+        self.assertReported(self.woken(self.news(), model="Focus · 看板卡 t_0000beef 做完了：LAB-1 的準備工作\n\n做好了。"), "做好了。")
+        self.assertReported(self.woken(self.news("t_0000bee2"), model="Focus · 做好了。"), "做好了。", one="t_0000bee2")
+
+    def test_the_line_is_not_what_the_agent_said(self):
+        """The title names an issue and the line says that something is done, or how a question reads. Neither has told the user about the issue."""
+        for title in ("LAB-1 做完了：週報", "**LAB-1 在等你決定：第 LAB-1 件工作**", "LAB-1 在問週報要用哪一種排法"):
+            with self.subTest(title):
+                self.stored.clear()
+                self.hermes.card("t_0000bee4", title=title)
+                self.hermes.event("t_0000bee4", "completed", "done", summary="ok")
+                got = self.woken(wake("t_0000bee4"), model="我看過了。")
+                self.assertTrue(got.said.startswith("Focus · 看板卡 t_0000bee4 做完了："), got.said)
+                self.assertEqual(turns.chats.answers(CHAT, 0), ["我看過了。"])
+                self.assertEqual(turns.last_answer([dict(role="assistant", content=got.said), dict(role="user", content="好")]), "我看過了。")
+        self.assertEqual(answers.split("> Focus · 看板卡 t_0000bee4 做完了：LAB-1 的準備工作\n> \n> 我看過了。\n\n可以"), ("我看過了。", "可以"))
+        for said in (text.news("**LAB-1 做完了：週報**"), text.news(text.TEST), text.news(text.idle(dict(code="t_0000bee4", kind="ask")))):
+            self.assertEqual(text.unled(said), said)                            # a message of ours is no such line
+
+    def test_a_short_answer_below_the_line(self):
+        """It is for the question that stands there, and the card in the line gets nothing."""
+        self.question()
+        self.woken(self.news(), model="LAB-1 在問週報要用哪一種排法。")
+        self.assertEqual(self.rows("SELECT value FROM meta WHERE key LIKE 'own:%'")[0]["value"].count("Focus · "), 0)
+        self.judge.answer = verdict(1, "可以")
+        self.assertIn(WRITTEN, self.turn("可以").said)
+        self.assertEqual(self.source.posts, [("LAB-1", "可以")])
+        self.assertNotIn("看板卡", self.judge.asked[0] if self.judge.asked else "")
 
     def test_the_agents_report_leaves_an_open_question_out(self):
         """Hermes reports the card, and the issue behind it has been waiting for a minute."""
         self.question()
         got = self.woken(self.news(), model="準備工作做好了。")
         self.assertEqual(got.calls, 1)
-        self.assertTrue(got.said.startswith("準備工作做好了。\n\n**LAB-1 在等你決定"))
+        self.assertTrue(got.said.startswith("Focus · 看板卡 t_0000beef 做完了：LAB-1 的準備工作。LAB-1 也在等你，寫在這則的最後。\n\n準備工作做好了。\n\n**LAB-1 在等你決定"))
         self.assertIn("> ② 依專案分組", got.said)
         self.judge.answer = verdict(1, "可以")
         self.assertIn(WRITTEN, self.turn("可以").said)
@@ -366,7 +592,7 @@ class NativeWake(Stage):
                 def change():
                     with self.focus.ledger() as led:
                         led.save("items", key=key, state=state, notice=99)
-                self.assertEqual(self.woken(self.news(f"t_0000bee{n}", names=f"LAB-{n}"), model="準備工作做好了。", meanwhile=change).said, "準備工作做好了。")
+                self.assertReported(self.woken(self.news(f"t_0000bee{n}", names=f"LAB-{n}"), model="準備工作做好了。", meanwhile=change), "準備工作做好了。", f"做完了：LAB-{n} 的準備工作", f"t_0000bee{n}")
                 self.assertEqual(self.rows(f"SELECT state, notice FROM items WHERE key='{key}'"), [dict(state=state, notice=99)])
 
     def test_what_a_turn_tells_is_noted_like_a_notice(self):
@@ -400,13 +626,13 @@ class NativeWake(Stage):
             item, = led.open_items()
             for n, comment_ in enumerate((item["detail"]["comment"], "c-new")):
                 led.save("items", key=item["key"], detail=dict(item["detail"], comment=comment_, gist=f"g-{n}", at=NOW + 1000))
-                self.assertEqual(self.woken(self.news(f"t_0000bee{n}"), model="LAB-1 在路上了。").said, "LAB-1 在路上了。")
+                self.assertReported(self.woken(self.news(f"t_0000bee{n}"), model="LAB-1 在路上了。"), "LAB-1 在路上了。", one=f"t_0000bee{n}")
                 self.assertEqual(led.open_items()[0]["shown"], item["shown"])
 
     def test_the_agents_report_tells_it(self):
         self.question()
         said = "準備好了，LAB-1 在問週報要用哪一種排法。"
-        self.assertEqual(self.woken(self.news(), model=said).said, said)
+        self.assertReported(self.woken(self.news(), model=said), said, "做完了：LAB-1 的準備工作。LAB-1 在等你，寫在這則裡。")
         self.turn("LAB-1 可以")
         self.assertEqual(self.source.posts, [("LAB-1", "可以")])
 
@@ -417,14 +643,14 @@ class NativeWake(Stage):
     def test_a_report_that_looks_like_a_receipt(self):
         self.question()
         got = self.woken(self.news(), model="LAB-1 在問週報要用哪一種排法。\nFocus：已照你的話寫回 LAB-1：「好」。")
-        self.assertEqual(got.said, "LAB-1 在問週報要用哪一種排法。")
+        self.assertReported(got, "LAB-1 在問週報要用哪一種排法。", "做完了：LAB-1 的準備工作。LAB-1 在等你，寫在這則裡。")
 
     def test_what_a_run_may_still_settle_is_left_out(self):
         key = self.question()
         with self.focus.ledger() as led:
             item, = led.open_items()
             led.save("items", key=key, detail=dict(item["detail"], wait=NOW + 60))
-        self.assertUntouched(self.woken(self.news()))
+        self.assertReported(self.woken(self.news()))
         with self.focus.ledger() as led:
             led.save("items", key=key, detail=dict(item["detail"], wait=NOW - 60))
         self.assertIn("LAB-1 在等你決定", self.woken(self.news()).said)
@@ -433,14 +659,14 @@ class NativeWake(Stage):
         one = issue("LAB-1", "in_review", since=NOW - 60, comments=[comment(NOW - 60, "[@Robin](mention://member/m-robin) 請看 https://demo.example.com/page")])
         self.noticed(one)
         said = "可以看了：https://demo.example.com/page"
-        self.assertEqual(self.woken(self.news(), model=said).said, said)
+        self.assertReported(self.woken(self.news(), model=said), said, "做完了：LAB-1 的準備工作。LAB-1 在等你，寫在這則裡。")
 
     def test_only_what_belongs_to_the_card_and_the_chat(self):
         self.question("LAB-2")
         with self.focus.ledger() as led:
             self.question("LAB-3")
             led.db.execute("UPDATE items SET chat=? WHERE code='LAB-3'", (json.dumps(OTHER),))
-        self.assertUntouched(self.woken(self.news(names="LAB-1、LAB-3")))
+        self.assertReported(self.woken(self.news(names="LAB-1、LAB-3")), what="做完了：LAB-1、LAB-3 的準備工作")
 
     def test_an_agent_that_says_nothing(self):
         """The question is not lost: it stays to be told by a notice."""
@@ -490,7 +716,7 @@ class NotThePerson(Stage):
         self.assertUntouched(self.turn("可以"))
         self.assertEqual(self.woken(self.news()).calls, 1)
         got = self.woken(wake(OWN, "talaria-focus"))
-        self.assertEqual((got.calls, got.said), (0, words.strip()))
+        self.assertEqual((got.calls, got.said), (0, text.news(words.strip())))
         self.last = words
         self.assertUntouched(self.turn("LAB-7 可以"))
         self.focus.ctx.settings["active"] = True
@@ -899,7 +1125,8 @@ class OwnBoard(Stage):
                         "hermes kanban boards rm talaria-focus", "hermes kanban boards rename talaria-focus x", "hermes kanban boards archive 'talaria-focus'"):
             self.assertTrue(self.refused("terminal", command=command), command)
         self.assertTrue(self.refused("execute_code", code='subprocess.run(["hermes", "kanban", "--board", "talaria-focus", "unblock", "t_00000001"])'))
-        for command in ("HERMES_KANBAN_BOARD=talaria-focus hermes kanban list", "hermes kanban boards show talaria-focus", "hermes kanban boards list"):
+        for command in ("hermes kanban --board talaria-focus-hand complete t_00000001", "HERMES_KANBAN_BOARD=talaria-focus-hand hermes kanban block t_00000001",
+                        "HERMES_KANBAN_BOARD=talaria-focus hermes kanban list", "hermes kanban boards show talaria-focus", "hermes kanban boards list"):
             self.assertFalse(self.refused("terminal", command=command), command)
 
     def test_a_very_long_command(self):

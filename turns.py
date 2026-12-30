@@ -10,13 +10,15 @@ log = logging.getLogger("talaria-focus")
 CARD = re.compile(r"^\[kanban\][^\n]*?\b(t_[0-9a-f]{8})\b", re.M)
 SLUG = re.compile(r"@[^\n]*\n[^\n:：]+[:：][ \t]*([a-z0-9][a-z0-9_-]{0,63})[ \t]*(?=\n\n)")
 MACHINE = re.compile(r"^\s*\[|^(?:hosted|bot|onboarding-opening):")
+SCHEDULED = re.compile(r'\A\[Cronjob "(.*?)" output — scheduled job, not the user\b', re.S)     # Hermes hands the output of a job to the Bot Chat like this
 READING = ("kanban_show", "kanban_list")
 PEOPLE = ("cli", "tui", "gui", "desktop", "acp")        # every other kind of session was not started by the person at the keyboard
 DAY = 86400                                             # a turn may wait that long for an approval
 GAP, READ = r"""['",\s]{1,12}""", r"(?:list|ls|show|stats|runs|log|context|tail|watch)\b"
-OWN = re.compile(rf"""\bkanban\b[^\n;|&]{{0,200}}?--board[ =,'"]{{1,6}}{board.BOARD}\b(?!{GAP}{READ})"""
-                 rf"""|\bHERMES_KANBAN_BOARD\b[ =:,'"\]]{{1,6}}{board.BOARD}\b(?![^\n;|&]{{0,200}}?\bkanban{GAP}{READ})"""
-                 rf"""|\bboards{GAP}(?:rm|remove|delete|rename|archive|switch|use)\b[^\n;|&]{{0,100}}?\b{board.BOARD}\b""")
+MINE = board.BOARD + r"(?![\w-])"                         # the name of the board for agents only begins like this
+OWN = re.compile(rf"""\bkanban\b[^\n;|&]{{0,200}}?--board[ =,'"]{{1,6}}{MINE}(?!{GAP}{READ})"""
+                 rf"""|\bHERMES_KANBAN_BOARD\b[ =:,'"\]]{{1,6}}{MINE}(?![^\n;|&]{{0,200}}?\bkanban{GAP}{READ})"""
+                 rf"""|\bboards{GAP}(?:rm|remove|delete|rename|archive|switch|use)\b[^\n;|&]{{0,100}}?\b{MINE}""")
 
 
 def here(ctx):
@@ -42,8 +44,28 @@ def person(history):
     return one if isinstance(one, str) and one and not MACHINE.search(one) else ""
 
 
+def scheduled(ctx, words, history):
+    """The name of the scheduled task this turn reports, "" for one without a name, None for every other turn.
+    `turn_origin` knows neither kind on Hermes 1.0.0. A run names its task itself, and the output that Hermes hands to a Bot Chat stands in a row that nobody typed."""
+    run = getattr(ctx, "current_cron_execution", lambda: None)()
+    if run:
+        name, one = (str(getattr(run, key, None) or "") for key in ("job_name", "job_id"))
+        return "" if name == one else name
+    row, found = (history or [None])[-1], SCHEDULED.match(words)
+    return found[1] if found and isinstance(row, dict) and row.get("role") == "user" and row.get("display_kind") else None
+
+
+def meant_for_hermes(said):
+    """A scheduled answer that Hermes has to find as it is: it delivers nothing for silence or an empty turn, and counts a run as failed by the first line."""
+    try:
+        from agent.memory_cron_retention import cron_reply_is_undelivered
+    except ImportError:
+        return True                                                             # a mark in front of silence would wake somebody for nothing
+    return said.split("\n", 1)[0].rstrip() == "[CRON_FAILURE]" or cron_reply_is_undelivered(said)
+
+
 def last_answer(history):
-    return next((rules_text(r) for r in reversed((history or [])[:-1]) if isinstance(r, dict) and r.get("role") == "assistant" and rules_text(r)), "")
+    return text.unled(next((rules_text(r) for r in reversed((history or [])[:-1]) if isinstance(r, dict) and r.get("role") == "assistant" and rules_text(r)), ""))
 
 
 def rules_text(row):
@@ -55,6 +77,15 @@ def pictured(row):
     """Something in this row is no text: a picture, a file. Hermes gives the hook only the words that came with it."""
     content = row.get("content")
     return isinstance(content, list) and any(isinstance(p, dict) and p.get("type", "text" if "text" in p else "") not in ("text", "input_text") for p in content)
+
+
+def silent(said):
+    """The agent chose to say nothing. Hermes shows such an answer to nobody, as long as nothing else stands there."""
+    try:
+        from gateway.response_filters import is_intentional_silence_response
+    except ImportError:
+        return False
+    return is_intentional_silence_response(said)
 
 
 def spoke(led, chat, parts, listed=()):
@@ -73,6 +104,12 @@ def typed(said):
     return "" if MACHINE.search(said) else said
 
 
+def anew(item):
+    """Since when an open matter is news once more: it came back after it was over, or an agent gave it back. What the chat heard before then
+    does not count, such as the question that this agent asked about it. 0: it is not."""
+    return max(item["detail"].get("again") or 0, item["detail"].get("back") or 0)
+
+
 def told(chat, item, body, since):
     """An answer in this chat has told the matter since it was asked. A notice of ours tells only the very question that it shows.
     `body` is what we would say about it."""
@@ -81,6 +118,8 @@ def told(chat, item, body, since):
     def tells(one):
         if text.told_in(item, one):
             return done or (mark if mark in body else body) in one
+        if text.reported(one):
+            return False
         if done or item["kind"] == "stopped":
             return (links.ended if done else links.halted)(one, item["code"])
         return links.tells(one, item)
@@ -103,8 +142,8 @@ def receipt(turn):
 
 class Turns:
     def __init__(self, focus):
-        # The turns that run now, what the user answers in them, and wakes whose agent may leave a question out.
-        self.focus, self.running, self.open, self.wakes = focus, {}, {}, {}
+        # The turns that run now, what the user answers in them, wakes in which the chat's agent reports a card, and turns that report a scheduled task.
+        self.focus, self.running, self.open, self.wakes, self.jobs = focus, {}, {}, {}, {}
 
     def before(self, turn_id="", user_message="", conversation_history=None, **_):
         """pre_llm_call. Only a notice ends the turn here; the user's own words always reach the chat untouched."""
@@ -112,13 +151,18 @@ class Turns:
             from hermes_cli.plugin_session import fork_origin, in_delegated_child, turn_origin
             origin = turn_origin()
             self.focus.start()
-            chat = here(self.focus.ctx)
-            if not chat or self.focus.stopped() or in_delegated_child() or fork_origin() or origin != "kanban_wake" and not self.focus.on:
+            if self.focus.stopped() or in_delegated_child() or fork_origin() or origin != "kanban_wake" and not self.focus.on:
                 return None
-            for kept in (self.running, self.open, self.wakes):
+            for kept in (self.running, self.open, self.wakes, self.jobs):
                 for old in [k for k, v in kept.items() if v["at"] < time.time() - DAY]:
                     kept.pop(old, None)
             words = user_message if isinstance(user_message, str) else rules_text(dict(content=user_message))
+            job = None if origin == "kanban_wake" else scheduled(self.focus.ctx, words, conversation_history)
+            if job is not None:
+                self.jobs[turn_id] = dict(name=job, at=time.time())
+            chat = here(self.focus.ctx)                                         # a scheduled run has none, only its mark is ours
+            if not chat:
+                return None
             with self.focus.ledger() as led:
                 led.set("turn:" + chat["chat_id"], time.time())
                 self.running[turn_id] = dict(chat=chat, at=time.time(), calls=0, person="")
@@ -150,23 +194,23 @@ class Turns:
             return "", ()
         cards = self.focus.boards(led)
         # A title may hold a line that looks like the one with the board, so the card itself decides.
-        card = next(filter(None, (cards.show(slug, one) for slug in slugs or ["default"] if slug != board.BOARD)), None)
+        card = next(filter(None, (cards.show(slug, one) for slug in slugs or ["default"] if not board.ours(slug))), None)
         if not card:
-            return text.OLD if board.BOARD in slugs else "", ()
+            return text.OLD if any(map(board.ours, slugs)) else "", ()
         asked = rules.judge_card(card, time.time())
         if asked and asked.get("needs") in ("", "needs_input"):
             asked["ends"] = links.ends(card, asked, None)
             if told(chat, dict(code=one, kind=asked["kind"], title=card["title"], detail=asked), self.focus.words(card, asked), asked["since"]):
                 return text.AGAIN, ()
             item, said = self.focus.native(led, card, asked, chat)
-            return said, [item]
+            return text.news(said), [item]
         # Another kind of news. The chat's agent handles it, but an open question on that card's issues must not get lost.
         # Behind one that the chat knows already, only the worker has the words of a newer one.
-        left = [i for i in led.open_items() if i["kind"] in ("ask", "look") and i["state"] == "new" and i["body"] and not i["code"].startswith("t_")
+        # Where an agent gets the issues first, they are not for the user yet.
+        left = [] if chat["profile"] in self.focus.stewards() else [i for i in led.open_items() if i["kind"] in ("ask", "look") and i["state"] == "new" and i["body"] and not i["code"].startswith("t_")
                 and i["detail"].get("wait", 0) <= time.time() and links.names(card, i["code"], time.time()) and (not i["chat"] or links.key(i["chat"]) == links.key(chat))
                 and not told(chat, i, i["body"], i["detail"].get("at") or i["since"])]
-        if left:
-            self.wakes[turn_id] = dict(items=left, chat=chat, at=time.time())
+        self.wakes[turn_id] = dict(card=card, items=left, chat=chat, at=time.time())
         return "", ()
 
     def notice(self, led, note):
@@ -185,7 +229,7 @@ class Turns:
         for item in items:
             if item not in still:                                               # nobody hears of it here, so it is news should it come back
                 led.save("items", key=item["key"], notice=None)
-        left = [i for i in still if not told(note["chat"], i, i["body"] or "", i["detail"].get("again") or i["detail"].get("at") or i["since"])]
+        left = [i for i in still if not told(note["chat"], i, i["body"] or "", anew(i) or i["detail"].get("at") or i["since"])]
         if not left:
             save(read=time.time(), state="read")
             told_there = [i for i in every if i["state"] == "told"]
@@ -193,27 +237,35 @@ class Turns:
         if len(left) < len(note["about"]):
             note["text"] = text.notice([(i, i["body"]) for i in left])
             save(text=note["text"])
-        return note["text"], left
+        return text.news(note["text"]), left
 
     def after(self, response_text="", turn_id="", **_):
-        """transform_llm_output. Puts a receipt in front, or adds what the agent's own report about a card left out."""
+        """transform_llm_output. Puts a receipt in front of an answer, or the mark of a notice in front of the agent's own report about a card or a scheduled task, and adds what that left out."""
         try:
+            job = self.jobs.pop(turn_id, None)
             if turn_id in self.open:
                 return self.checked(self.open[turn_id], response_text or "")
+            if job:
+                rest = text.unled((response_text or "").strip()).removeprefix(text.NEWS)
+                said = rest if not rest or meant_for_hermes(rest) else text.timed(job["name"]) + "\n" + rest
+                return said if said not in ("", (response_text or "").strip()) else None
             wake = self.wakes.pop(turn_id, None)
-            if not wake or not response_text:
+            if not wake or not (response_text or "").strip():
                 return None
-            rest = text.honest(response_text, [i["code"] for i in wake["items"]])
-            with self.focus.ledger() as led:
-                # What was sent or settled while the agent was at work is not its business any more.
-                items = [i for i in wake["items"] if led.one("SELECT key FROM items WHERE key=? AND state='new'", i["key"])]
-                left = [i for i in items if not links.tells(rest, i)]
-                for item in items:
-                    led.save("items", key=item["key"], state="told", chat=wake["chat"], how="card", shown=text.seen(item["detail"]))
-                more = self.focus.saying(led, wake["chat"], left) if left else ""
-            self.own(wake["chat"], [more], left)
-            said = "\n\n".join(p for p in (rest, more) if p)
-            return said if said != response_text.strip() else None
+            rest = "" if silent(response_text) else text.unled(response_text.strip()).removeprefix(text.NEWS)       # a model may repeat the mark from earlier reports
+            items, left, more = [], [], ""
+            if wake["items"]:
+                rest = text.honest(rest, [i["code"] for i in wake["items"]])
+                with self.focus.ledger() as led:
+                    # What was sent or settled while the agent was at work is not its business any more.
+                    items = [i for i in wake["items"] if led.one("SELECT key FROM items WHERE key=? AND state='new'", i["key"])]
+                    left = [i for i in items if not links.tells(rest, i)]
+                    for item in items:
+                        led.save("items", key=item["key"], state="told", chat=wake["chat"], how="card", shown=text.seen(item["detail"]))
+                    more = self.focus.saying(led, wake["chat"], left) if left else ""
+                self.own(wake["chat"], [more], left)
+            said = "\n\n".join(p for p in (text.lead(wake["card"], items, len(left) < len(items)), rest, more) if p) if rest or more else ""
+            return said if said not in ("", response_text.strip()) else None
         except Exception:
             log.exception("talaria-focus: reply left as it was")
             return None
@@ -337,6 +389,7 @@ class Turns:
         try:
             self.open.pop(turn_id, None)
             self.wakes.pop(turn_id, None)
+            self.jobs.pop(turn_id, None)
             turn = self.running.pop(turn_id, None)
             if turn and not self.focus.stopped():
                 with self.focus.ledger() as led:

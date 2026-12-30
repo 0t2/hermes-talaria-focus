@@ -107,6 +107,7 @@ class Case(unittest.TestCase):
             "agent list": [{"id": "a1", "name": "Bea", "runtime_id": "m1", "archived_at": None, "mcp_config": {"x": "HUSH"}, "custom_args": ["HUSH"],
                             "instructions": "HUSH"},
                            {"id": "a2", "name": "Cy", "runtime_id": None, "archived_at": stamp(NOW), "runtime_config": "HUSH"}],
+            "project list": [{"id": "p1", "title": "Shop", "lead_agent_id": "a2"}, {"id": "p2", "title": "Old"}],
             "squad list": [{"id": "s1", "name": "Lab", "leader_id": "a1", "handoff_mode": "direct"}, {"id": "s2", "name": "Ops", "leader_id": "a2", "handoff_mode": "leader"}],
             "runtime list": [{"id": "m1", "name": "raw", "custom_name": "Desk", "status": "online"}, {"id": "m2", "name": "Mini", "custom_name": None, "status": "offline"}],
         }
@@ -205,6 +206,40 @@ class ReadTest(Case):
             self.assertEqual(self.of(calls, "runs"), self.of(calls, "wakeup"))
             seen += self.of(calls, "runs")
         self.assertEqual(len(set(seen)), 12)
+
+    def test_question_card_that_is_dismissed(self):
+        one, two = self.issue(1), self.issue(2)
+        for row in (one, two):
+            self.says(row, "q" + row["id"], NOW - DAY, "**Which colour**", question={"questions": []})
+        self.says(two, "c2", NOW - DAY + 60, "Red", "member", "u1")
+        self.read()
+        self.assertEqual([c.get("card") for c in self.m.issues["i2"]["comments"]], ["open", None])
+        self.assertEqual(rules.judge(self.m.issues["i1"], NOW, self.m.me())["kind"], "ask")
+        self.assertEqual(self.of(self.read(NOW + 60)[1], "timeline"), ["i1"])
+        self.state["timeline"]["i1"][0]["question_answered_at"] = stamp(NOW + 90)                   # and the issue keeps its revision
+        self.assertEqual(self.read(NOW + 120)[0], {"i1"})
+        self.assertIsNone(rules.judge(self.m.issues["i1"], NOW, self.m.me()))
+        self.assertEqual(self.of(self.read(NOW + 180)[1], "timeline"), [])
+
+    def test_home_and_the_leader_of_a_squad(self):
+        self.issue(1, metadata={"hermes_chat": "default/local-1"}, assignee_type="squad", assignee_id="s1")
+        self.issue(2, metadata={"hermes_chat": "nonsense"})
+        self.read()
+        self.assertEqual([(self.m.issues[i]["home"], self.m.issues[i]["leader"]) for i in ("i1", "i2")], [(dict(profile="default", chat_id="local-1"), "a1"), (None, "")])
+
+    def test_lead_and_creator(self):
+        self.issue(1, project_id="p1", creator_type="member", creator_id="u2")
+        self.issue(2, project_id="p2", creator_type="agent", creator_id="a1")
+        self.issue(3)
+        _, calls = self.read()
+        got = lambda m: [(m.issues[i]["lead"], m.issues[i]["creator"]) for i in ("i1", "i2", "i3")]
+        self.assertEqual(got(self.m), [("a2", "u2"), ("", ""), ("", "")])
+        self.assertEqual(len([c for c in calls if c.startswith("project list")]), 1)
+        self.state["fail"] = [{"on": "project list", "code": 1}]                                    # no reason to stop reading issues
+        other = self.fresh()
+        _, calls = self.read(m=other)
+        self.assertEqual(got(other), [("", "u2"), ("", ""), ("", "")])
+        self.assertEqual(len([c for c in calls if c.startswith("project list")]), 1)
 
     def test_comment_is_read_twice(self):
         one, _ = self.issue(1), self.issue(2)

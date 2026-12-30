@@ -1,7 +1,8 @@
 """Which chat ordered an issue. Plain records in, one chat or None out. Never a guess between two chats.
 
 A card is a dict: id, board, title, body, status, created, chat, runs[{started,ended,summary}], comments[{at,text}],
-events[{id,at,kind,data}], result, until. `chat` is the subscription of the chat that opened the card, or None.
+events[{id,at,kind,data}], result, until, hand. `chat` is the subscription of the chat that opened the card, or None.
+`hand`: Focus opened it for an agent. It belongs to a chat, but Hermes tells nobody about it, and the numbers in it come from the issue.
 """
 import re
 
@@ -126,6 +127,9 @@ def opening(issue, cards, now):
 def opener(issue, cards, now, parents=()):
     """(chat, how). The card that was running when the issue was opened and names it settles it. `parents` are the
     issues above this one, nearest first."""
+    for step, one in enumerate((issue, *parents)):          # what stands on the issue itself needs no card
+        if one.get("home"):
+            return one["home"], "parent" if step else "opened"
     for step, one in enumerate((issue, *parents)):
         first = opening(one, cards, now)
         chats = {key(c["chat"]): c["chat"] for c in first if c["chat"]}
@@ -135,7 +139,7 @@ def opener(issue, cards, now, parents=()):
             return None, "several"
         if first and not step:                          # ordered by something without a chat, such as a timer
             return None, "none"
-    chats = {key(c["chat"]): c["chat"] for c in cards if c["chat"] and names(c, issue["code"], now)}
+    chats = {key(c["chat"]): c["chat"] for c in cards if c["chat"] and not c.get("hand") and names(c, issue["code"], now)}
     if len(chats) == 1:
         return next(iter(chats.values())), "only"
     return None, "several" if chats else "none"
@@ -155,7 +159,7 @@ def spoken(cards, code, start, end, now):
     """{chat: when} Hermes itself first reported a card there that names this issue."""
     out = {}
     for c in cards:
-        when = [e["at"] for e in c["events"] if e["kind"] in NATIVE and start <= e["at"] <= min(end, now)] if c["chat"] else ()
+        when = [e["at"] for e in c["events"] if e["kind"] in NATIVE and start <= e["at"] <= min(end, now)] if c["chat"] and not c.get("hand") else ()
         if when and names(c, code, now):
             out[key(c["chat"])] = min(*when, out.get(key(c["chat"]), now))
     return out
@@ -163,10 +167,10 @@ def spoken(cards, code, start, end, now):
 
 def speaking(cards, code, now):
     """Hermes woke a chat about this moments ago, so that answer may still be on its way."""
-    return any(c["chat"] and e["kind"] in NATIVE and now - 150 < e["at"] <= now and names(c, code, now) for c in cards for e in c["events"])
+    return any(c["chat"] and not c.get("hand") and e["kind"] in NATIVE and now - 150 < e["at"] <= now and names(c, code, now) for c in cards for e in c["events"])
 
 
 def pending(cards, code, now):
     """A card naming this issue is at work for some chat and will report the end itself soon. One that waits may wait for days."""
-    return any(c["chat"] and c["created"] <= now and (c["status"] in ("running", "ready", "review") or c["status"] == "scheduled" and (c["until"] or 0) <= now + 1800)
+    return any(c["chat"] and not c.get("hand") and c["created"] <= now and (c["status"] in ("running", "ready", "review") or c["status"] == "scheduled" and (c["until"] or 0) <= now + 1800)
                and names(c, code, now) for c in cards)

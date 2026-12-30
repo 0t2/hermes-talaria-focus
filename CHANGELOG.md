@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Question cards in Multica, with options to click, are now reported like other questions, also when they do not mention you. Cards that were answered or dismissed there are taken off the list.
+- A question is settled when you decided it in the chat with the project's Lead Agent, which wrote on the issue, and the issue has left "blocked" or "in review" since.
+- Messages about work that waits for you, is done or has stopped now start with `Focus · `, and so do the reports of a chat's own agent about a Hermes card that is done or has failed, so that the Talaria Android app can notify you only about them. Receipts still start with `Focus：`.
+- The results of scheduled tasks start with `Focus · 排程「name of the task」：` when an agent writes them, in the task's own run or in the Bot Chat. The output of a script that is delivered elsewhere has no mark.
+- New: for the profiles you choose, their agent gets a matter before you do. Focus opens a Hermes card for it on a board of its own, and you are asked only when the agent needs you, did not take it or left the question open. When the agent forgets to pass on what you answered, Focus writes it on the issue. `hermes talaria-focus hand <profile> on|quiet|off`, or the plugin setting `stewards`. Off by default.
+- New: an issue can name the chat it belongs to, in its metadata as `hermes_chat`. It then needs no Hermes card, and issues below it belong to the same chat.
+- New: you are told when an issue that names its chat has stood still for 2 hours, with everything below it, and nothing is running, waiting for you or planned. `繼續` asks the project's Lead Agent to go on, or the agent that last worked on it.
 - Multica issues that are stuck, under way or were finished in the last seven days are now also kept as data cards on the board of Focus, with the course of each and the addresses its agents wrote. The Talaria apps show them on their Recent page.
 - When several chats are subscribed to one Hermes card, messages now go to the chat that opened it. Before, they could go to a chat whose own card only came before it.
 

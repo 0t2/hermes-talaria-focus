@@ -49,7 +49,7 @@ def commands():
     verb(boards, "list", flags=("json", "all"))
     verb(boards, "create", "slug", values=("name", "description"))
     verb(boards, "rm", "slug", flags=("delete",))
-    verb(kanban, "create", "title", flags=("json",), values=("body", "assignee", "initial-status", "idempotency-key", "created-by"),
+    verb(kanban, "create", "title", flags=("json",), values=("body", "assignee", "initial-status", "idempotency-key", "created-by", "max-runtime", "max-retries"),
          choices={"initial-status": ("blocked", "running")})
     verb(kanban, "list", flags=("json", "archived"), values=("sort",), choices={"sort": ("created", "created-desc", "priority")})
     verb(kanban, "edit", "id", values=("title", "body"))
@@ -136,6 +136,8 @@ class Hermes:
                 if not card or card["status"] == "archived":
                     self.refuse("cannot archive " + one)
                 card["status"] = "archived"
+                for run in card["runs"]:                # a live worker is terminated
+                    run["ended_at"] = run["ended_at"] or int(self.clock())
                 self.event(card, "archived")
             elif a.verb == "complete":
                 if not card or card["status"] not in ("running", "ready", "blocked", "review") or not (a.summary or a.result or "").strip():
@@ -241,9 +243,9 @@ class Hermes:
     def comment(self, card, words, by="user"):
         card["comments"].append(dict(author=by, body=words, created_at=int(self.clock())))
 
-    def block(self, card, reason, kind):
-        """block_task in hermes_cli/kanban_db.py, without dependencies. The command leaves the reason as a comment first."""
-        if reason:
+    def block(self, card, reason, kind, tool=False):
+        """block_task in hermes_cli/kanban_db.py, without dependencies. The command leaves the reason as a comment first, the tool of an agent does not."""
+        if reason and not tool:
             self.comment(card, "BLOCKED: " + reason)
         if card["status"] == "blocked":
             if not kind or card["block_kind"]:
@@ -253,7 +255,7 @@ class Hermes:
             return True
         if card["status"] not in ("running", "ready"):
             return False
-        again = card["block_kind"] == kind
+        again = bool(kind) and card["block_kind"] == kind
         card.update(status="triage" if again else "blocked", block_kind=kind)
         self.event(card, "block_loop_detected" if again else "blocked", kind=kind, reason=reason, recurrences=1 + again)
         return True
@@ -395,6 +397,25 @@ class OwnBoardTest(Case):
             (*kanban, "notify-subscribe", "--platform", "local", "--chat-id", "chat-a", "--chat-type", "dm", "--notifier-profile", "default",
              "--delivery-mode", "notify+wake", one),
             (*kanban, "block", one, "LAB-1 在等你決定：Colour", "--kind", "needs_input")])
+
+    def test_exact_command_lines_of_a_card_for_an_agent(self):
+        """It is ready to be worked on, on a board of its own, and no chat is subscribed to it."""
+        chat, hand = dict(profile="work", chat_id="chat-b"), ("kanban", "--board", board.HAND)
+        self.boards.everything(NOW)
+        self.hermes.calls.clear()
+        one = self.boards.hand("focus:hand:ask:i1:c1", "LAB-1 在等你決定：Colour", "> Which colour?", chat)
+        self.assertEqual(self.boards.hand("focus:hand:ask:i1:c1", "Other", "words", chat), one)
+        made = (*hand, "create", "LAB-1 在等你決定：Colour", "--body=> Which colour?", "--assignee", "work", "--idempotency-key", "focus:hand:ask:i1:c1",
+                "--created-by", BOARD, "--max-runtime", "30m", "--max-retries", "1", "--json")
+        self.assertEqual([args for args, _ in self.hermes.calls][:2], [
+            ("kanban", "boards", "create", board.HAND, "--name", "Focus 交給代理", "--description", "Talaria Focus"), made])
+        self.assertEqual((len(self.hermes.calls), self.hermes.boards[board.HAND]["subs"]), (3, []))
+        self.boards.read(NOW)
+        card = self.boards.cards[one]
+        self.assertEqual((card["hand"], card["chat"], card["status"]), (True, chat, "ready"))
+        self.boards.drop(one, board=board.HAND)
+        self.boards.drop(one, board=board.HAND)
+        self.assertEqual(self.hermes.boards[board.HAND]["cards"][one]["status"], "archived")
 
     def test_exact_command_lines_of_the_rest(self):
         one, two = self.boards.add("k1", "One", ""), self.boards.add("k2", "Two", "")
@@ -888,6 +909,44 @@ class StatusTest(CliCase):
         self.assertIn("已開啟", self.run_cli("restart", "on")[1])
         self.assertIs(self.focus.ctx.settings["auto_restart"], True)
 
+    def test_who_gets_matters_first(self):
+        """One setting for every profile, with a mark for those that do not report what they have finished."""
+        (self.root / "profiles/work").mkdir(parents=True)
+        self.assertIn("先交給代理：沒有\n", self.run_cli("status")[1])
+        self.assertEqual(self.run_cli("hand")[1], "default：關\nwork：關\n")
+        said = self.run_cli("hand", "work", "on")[1]                            # saved, although Focus is not there yet
+        self.assertIn("處理完會回報", said)
+        self.assertIn("注意：work 沒有啟用 Focus", said)
+        self.hermes.installed["work"] = "enabled"
+        for how in ("on", "quiet", "on"):
+            self.assertNotIn("注意", self.run_cli("hand", "work", how)[1])
+        self.assertEqual(self.focus.ctx.settings["stewards"], "work")
+        self.assertIn("處理完不回報", self.run_cli("hand", "default", "quiet")[1])
+        self.assertEqual(self.focus.ctx.settings["stewards"], "work, default:quiet")
+        self.assertEqual(self.run_cli("hand")[1], "default：開，處理完不回報\nwork：開，處理完會回報\n")
+        with self.focus.ledger() as led:
+            led.save("items", key="k", ref="i", kind="ask", state="handed", since=NOW)
+        said = self.run_cli("status")[1]
+        self.assertIn("先交給代理：work（處理完會回報）、default（處理完不回報），處理中 1 件", said)
+        self.assertIn("等你處理：0 件", said)
+        self.run_cli("hand", "work", "quiet")
+        self.assertIn("會直接告訴你", self.run_cli("hand", "default", "off")[1])
+        self.assertEqual(self.focus.ctx.settings["stewards"], "work:quiet")
+        code, _, err = self.run_cli("hand", "nobody", "on")
+        self.assertEqual((code, "nobody" in err, self.focus.ctx.settings["stewards"]), (1, True, "work:quiet"))
+
+    def test_the_words_of_that_setting(self):
+        for said, meant in (("", {}), (None, {}), (" work ,, ops:quiet", dict(work=True, ops=False)), ("work： Quiet，ops", dict(work=False, ops=True))):
+            self.focus.ctx.settings["stewards"] = said
+            self.assertEqual(self.focus.stewards(), meant)
+        self.remember(settings=dict(stewards="work:quiet"))
+        self.focus = core.Focus(Context(self.hermes, "work"))
+        self.assertEqual(self.focus.stewards(), dict(work=False))
+        (self.root / "profiles/work").mkdir(parents=True)
+        code, _, err = self.run_cli("hand", "work", "on")
+        self.assertEqual((code, self.focus.ctx.settings), (1, {}))
+        self.assertIn("hermes -p default talaria-focus hand work on", err)
+
     def test_test_notice_needs_a_chat(self):
         self.hold()
         code, said, _ = self.run_cli("test")
@@ -954,6 +1013,12 @@ class UninstallTest(CliCase):
         self.assertEqual(self.hermes.wakes(), [])
         for words in ("已移除：default、lab 的外掛", "Multica 的留言會留著"):
             self.assertIn(words, said)
+
+    def test_the_board_for_agents_goes_too(self):
+        self.boards.everything(NOW)
+        self.boards.hand("k", "LAB-1", "", CHAT)
+        self.assertEqual(self.run_cli("uninstall")[0], 0)
+        self.assertEqual(set(self.hermes.boards), {"default"})
 
     def test_order_of_the_steps(self):
         """Switched off everywhere before anything is taken away, and only then removed."""

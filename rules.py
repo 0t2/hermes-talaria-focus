@@ -1,17 +1,24 @@
 """Decides what needs the user. Plain records in, findings out. No reading, no writing, no clock.
 
 An issue is a dict: id, code, title, url, status, since, mover, created, assignee{type,id}, parent, blockers[], children[],
-moves[{at,by,name,to}], comments[{id,at,who,by,name,text,parent}], handoffs[{id,at,by,kind,reason,to,comment}],
+moves[{at,by,name,to}], comments[{id,at,who,by,name,text,parent,card}], handoffs[{id,at,by,kind,reason,to,comment}],
 runs[{id,agent,runtime,at,ended,state,reason,leader,trigger[]}], wakeups[{id,kind,next,expires}].
 Lists are in time order and times are Unix seconds. `me` is {id, name}: the person who owns the Multica sign-in.
+`creator`: the member who opened the issue. `lead`: the agent that leads its project for the user. `leader`: the agent that leads the squad
+which has it. `home`: the chat that ordered it, {profile, chat_id}, as written on the issue. All of these may be missing.
+`card` is only there when the comment is a question card, with options to click: "open", or "closed" once it was answered or dismissed.
 """
 import hashlib
 import re
+
+from .text import ANSWERED
 
 HOLD = 300      # many of these states end by themselves within minutes
 PATIENCE = 370  # by then it is said even if Hermes may be about to say it
 LEAD = 900      # a question and the status change land in either order
 LONG = 3600     # a planned wait longer than this is worth one notice
+SILENT = 7200   # an order from a chat in which nothing at all has moved for so long
+TRUST = 86400   # a wait without a time is believed for so long
 LINGER = 1800   # agents that still work on the issue may change a preview, but it is not held back longer than this
 NEVER = 1e11    # no such limit: a question that a run may still settle
 CLOSED = ("done", "cancelled")
@@ -26,6 +33,7 @@ MARK = re.compile(r"(?m)^[\s>*_#-]*\[WAIT-HUMAN\]", re.I)
 NOT = r"(?<![不用無免])(?<![不毋無][必須需])(?<!不需要)(?<!不再)"       # "no need to wait for ..."
 ASKED = ("blocked", "block_loop_detected", "scheduled")
 MOVED = ("unblocked", "gave_up", "claimed", "completed", "review_requested", "review_reopened", "changes_requested", "promoted", "promoted_manual", "specified", "archived")
+MEMBER = re.compile(r"mention://member/([^)\s]+)")
 TAGS = re.compile(r"^(?:\s|/note\b|\[(?!WAIT-HUMAN\])[^\]\n]*\](?!\()|[#>*_-])*", re.I)
 
 
@@ -63,8 +71,34 @@ def asking(text):
 def card_says(card, found):
     """What a card asks: the reason, and the worker's last remark before it. Nearly every question is explained there."""
     reason = found.get("reason") or found.get("cause") or ""
-    near = [c["text"] for c in card["comments"] if found["since"] - 900 <= c["at"] <= found["since"] + 5 and not c["text"].startswith(("BLOCKED:", "SCHEDULED:"))]
+    near = [c["text"] for c in card["comments"] if found["since"] - 900 <= c["at"] <= found["since"] + 5 and not c["text"].startswith(("BLOCKED:", "SCHEDULED:", ANSWERED))]
     return "\n\n".join(p for p in (reason, near[-1] if near and near[-1].strip() != reason.strip() else "") if p)
+
+
+def outcome(card):
+    """What the agent wrote when it finished a card."""
+    # The summary of an earlier run is what it asked.
+    said = [r["summary"] for r in card["runs"][-1:]] + [card["result"]] + [e["data"].get("summary") for e in card["events"] if e["kind"] == "completed"]
+    return next((s for s in said if s and s.strip()), "")
+
+
+def asked_again(card):
+    """What a card asks for the second time, or None. Hermes itself counts only blocks of the same kind, and an agent may leave the kind out."""
+    asked = moved = False
+    for e in card["events"]:
+        if e["kind"] == "block_loop_detected" or e["kind"] == "blocked" and asked and moved:
+            return e["data"].get("reason") or ""
+        if e["kind"] == "blocked" and e["data"].get("reason") != "initial_status" and (e["data"].get("kind") or "needs_input") == "needs_input":
+            asked = True
+        moved = asked and (moved or e["kind"] in MOVED)
+    return None
+
+
+def last_words(card):
+    """The last thing the agent wrote on a card that it did not finish: a remark, why it stopped, or the end of a run."""
+    said = [(c["at"], re.sub(r"^(?:BLOCKED|SCHEDULED):\s*", "", c["text"])) for c in card["comments"] if not c["text"].startswith(ANSWERED)]
+    said += [(r["ended"], r["summary"]) for r in card["runs"] if r["ended"]]
+    return next((s for _, s in sorted(said, key=lambda one: one[0])[::-1] if s.strip()), "")
 
 
 def own(comment):
@@ -72,10 +106,22 @@ def own(comment):
     return comment["who"] == "member" and bool(OWN.fullmatch(comment["text"].strip()))
 
 
+def card_for(comment, issue, me):
+    """This question card is for the user. Multica sends it to whom it mentions, else to whom it replies to, else to whom the issue belongs."""
+    named = MEMBER.findall(comment["text"])
+    if named:
+        return me["id"] in named
+    above = next((c["by"] for c in issue["comments"] if c["id"] == comment["parent"] and c["who"] == "member"), "")
+    owner = issue["assignee"]["id"] if issue["assignee"]["type"] == "member" else issue.get("creator")
+    return (above or owner or me["id"]) == me["id"]
+
+
 def addressed(comment, issue, me):
     """How plainly this comment speaks to the user: 2 asks outright, 1 mentions them in passing, 0 not at all."""
-    if comment["who"] != "agent":
+    if comment["who"] != "agent" or comment.get("card") == "closed":
         return 0
+    if comment.get("card"):
+        return 2 if card_for(comment, issue, me) else 0
     text, first, name = comment["text"], opening(comment["text"]), re.escape(me["name"]) if me["name"] else "(?!)"
     held = issue["status"] in HELD
     if (re.match(r"\[WAIT-HUMAN\]", first, re.I) or held and MARK.search(text)
@@ -94,6 +140,15 @@ def answered(issue, at, by=""):
                for c in issue["comments"])
 
 
+def relayed(issue, comment):
+    """The project's lead agent wrote on the issue after this question, and the issue has left its held status since then. The user
+    decided in the chat with the lead, which passed it on. The lead's words alone may only ask how it goes."""
+    lead, moves = issue.get("lead"), issue.get("moves") or []
+    return (bool(lead) and comment["by"] != lead and issue["status"] not in HELD
+            and any(c["by"] == lead and c["at"] > comment["at"] for c in issue["comments"])
+            and any(a["to"] in HELD and b["to"] not in HELD and b["at"] > comment["at"] for a, b in zip(moves, moves[1:])))
+
+
 def went_on(issue, hand):
     """A run after the hand-off that carries the work on. Its leader's own plain runs do not, unless Focus started them,
     and neither does a run that older comments had already put in line when a limit was reached."""
@@ -109,6 +164,7 @@ def request(issue, me):
     found = [c for c in rows if addressed(c, issue, me) >= (1 if held else 2)]
     if held and not found:                  # asked outright long before the status followed, and nobody has answered yet
         found = [c for c in issue["comments"] if addressed(c, issue, me) == 2]
+    found = [c for c in found if not relayed(issue, c)]
     if not found or answered(issue, found[-1]["at"], me["id"]):
         return None
     if not held and issue["mover"] == "member" and issue["since"] > found[-1]["at"]:       # settled by moving the issue on
@@ -156,6 +212,47 @@ def stop(issue):
     return None
 
 
+def below(issue, issues):
+    """The issues under this one, at any depth."""
+    out, level = {}, {issue["id"]}
+    while level:
+        level = {i for i, r in issues.items() if r["parent"] in level and i not in out and i != issue["id"]}
+        out |= {i: issues[i] for i in level}
+    return list(out.values())
+
+
+def moved(issue):
+    """The last time anything happened on it."""
+    return max(at for at in (issue["created"], issue["since"], *(c["at"] for c in issue["comments"]), *(h["at"] for h in issue["handoffs"]),
+                             *(x for r in issue["runs"] for x in (r["at"], r["ended"]))) if at)
+
+
+def elsewhere(issue, tree):
+    """It waits for somebody who is not an agent of this order: an issue outside of it, a person who has it, or the answer to a question card."""
+    codes, cards = {i["code"] for i in tree}, [c["at"] for c in issue["comments"] if c.get("card") == "open"]
+    return (any(b not in codes for b in issue["blockers"]) or issue is not tree[0] and issue["assignee"]["type"] == "member"
+            or bool(cards) and not answered(issue, max(cards)))
+
+
+def silent(issue, issues, now, me):
+    """An order from a chat (`home`) that is still open, while nothing under it runs, asks, has stopped with a reason or is planned.
+    Only the order itself is reported, once for each silence."""
+    if not issue.get("home") or issue["status"] in CLOSED + ("backlog",):
+        return None
+    tree = [issue, *below(issue, issues)]
+    last = max(map(moved, tree))
+    still = [i for i in tree if i["status"] not in CLOSED]
+    if now < last + SILENT or any(busy(i) or judge(i, now, me) or any(w["next"] and w["next"] > now for w in i["wakeups"]) for i in still):
+        return None
+    # What waits for an event or for somebody else has no time to tell. It is believed for a day.
+    if now < last + TRUST and any(elsewhere(i, tree) or any(not w["next"] and now < (w["expires"] or NEVER) for w in i["wakeups"]) for i in still):
+        return None
+    end, own = last_run(issue), issue["assignee"]
+    who = issue.get("lead") or end and end["agent"] or (own["id"] if own["type"] == "agent" else issue.get("leader"))
+    return dict(kind="stopped", cause="silent", issue=issue["id"], code=issue["code"], since=last + SILENT, source=f"silent:{int(last)}", comment="",
+                run=dict(end or {}, agent=who)) if who else None
+
+
 def parts(finding):
     """The matters in a finding. There are two when work stopped although a question is open."""
     return [f for f in (finding, (finding or {}).get("ask")) if f]
@@ -176,10 +273,11 @@ def judge(issue, now, me):
         ask = None
     if ask:
         held, said, link = issue["status"] in HELD, ask["last"]["text"], preview(ask["last"]["text"])
-        kind = ("ask" if issue["status"] == "blocked" or len(CHOICE.findall(said)) > 1 else "look") if held else "look" if link and not asks(said) else "ask"
+        clicks = bool(ask["last"].get("card"))                  # always a question, also without a question mark, and no run can settle it
+        kind = "ask" if clicks else ("ask" if issue["status"] == "blocked" or len(CHOICE.findall(said)) > 1 else "look") if held else "look" if link and not asks(said) else "ask"
         # As long as a run may still settle it, it stays what it is, but nobody is called for it.
-        wait = busy(issue) and (not held or issue["status"] == "blocked" and addressed(ask["last"], issue, me) < 2) and (NEVER if held or not link else ask["asked"] + LINGER)
-        question = found(kind, ask["since"], source=ask["first"]["id"], comment=ask["last"]["id"], at=ask["asked"], preview=link, gist=gist(said), asks=asks(said), **({"wait": wait} if wait else {}))
+        wait = not clicks and busy(issue) and (not held or issue["status"] == "blocked" and addressed(ask["last"], issue, me) < 2) and (NEVER if held or not link else ask["asked"] + LINGER)
+        question = found(kind, ask["since"], source=ask["first"]["id"], comment=ask["last"]["id"], at=ask["asked"], preview=link, gist=gist(said), asks=clicks or asks(said), **({"wait": wait} if wait else {}))
         # The agents asked for a look and handed the work on, or tried to. What stopped them there is a matter of its own.
         if halted and not issue["wakeups"] and kind == "look" and not held and any(
                 (not h["reason"] and h["kind"] not in ("leader", "human") or h["id"] == halted["source"]) and h["at"] > ask["last"]["at"] and h["comment"] != ask["last"]["id"]

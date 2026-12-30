@@ -49,9 +49,13 @@ class Engine:
         if finding["kind"] in WAITING:
             finding["ends"] = links.ends(record, finding, self.me)
         if kept:
-            detail = dict(finding, **{k: kept["detail"][k] for k in ("why", "batch", "again") if k in kept["detail"]})     # why it could not go on, what it belongs to, since when it is open again
-            if detail.get("again", 0) < finding.get("at", 0):   # something else was asked by now
-                detail.pop("again", None)
+            detail = dict(finding, **{k: kept["detail"][k] for k in ("why", "batch", "again", "back", "left", "second") if k in kept["detail"]})     # why it could not go on, what it belongs to, since when it is open again, when an agent gave it back and what it wrote or asked
+            for name in ("again", "back"):
+                if detail.get(name, 0) < finding.get("at", 0):  # something else was asked by now
+                    detail.pop(name, None)
+            if "back" not in detail:
+                detail.pop("left", None)
+                detail.pop("second", None)
             if kept["detail"] != detail:
                 self.ledger.save("items", key=kept["key"], detail=detail, kind=finding["kind"] if kept["state"] == "new" else kept["kind"])
         else:
@@ -76,6 +80,8 @@ class Engine:
         old = item["detail"]
         # The same words may be a question first and something to look at after the status has changed.
         pair = old["kind"] in WAITING and finding["kind"] in WAITING
+        if old.get("cause") == finding.get("cause") == "silent":       # a turn may know less of what is below it than the worker
+            return True
         if old["source"] == finding["source"] and (pair or old["kind"] == finding["kind"]):
             return True
         # After a status change the older question may be too old to count. What the chat was told last is still the same matter.
@@ -156,6 +162,9 @@ class Engine:
 
     def decide_card(self, item, card, open_codes, now):
         """A parked card is news unless it only follows an issue, which is reported by itself."""
+        if card.get("hand"):                                    # here an agent asks the user, and Hermes does not say it
+            asks = item["kind"] == "ask" and item["since"] >= self.ledger.get("since", 0)
+            return self.speak(item, card["chat"], now) if asks else "list", card["chat"], "card"
         if item["detail"].get("native"):
             return "told" if card["chat"] else "list", card["chat"], "card"
         if any(links.names(card, code, now) for code in open_codes):

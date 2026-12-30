@@ -1,4 +1,5 @@
 """Reading stored chats. A chat is {profile, chat_id}; chat_id is the first session id of the chat and never changes."""
+from .text import unled
 
 
 def profiles():
@@ -41,8 +42,8 @@ def words(row):
 
 
 def answers(chat, since, limit=200):
-    """What the assistant wrote there since a moment."""
-    return [words(r) for r in rows(chat, limit) or [] if r["role"] == "assistant" and (r["timestamp"] or 0) >= since]
+    """What the assistant wrote there since a moment, without the line that Focus puts in front of a report."""
+    return [unled(words(r)) for r in rows(chat, limit) or [] if r["role"] == "assistant" and (r["timestamp"] or 0) >= since]
 
 
 def last(chat, now):

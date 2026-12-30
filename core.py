@@ -59,6 +59,12 @@ class Focus:
         """The user's own switch. Off: nothing is told, written back or continued."""
         return bool(self.ctx.get_config("active", True) if self.main else self.setting("active", True))
 
+    def stewards(self):
+        """{profile: whether its chat hears what became of it} for the profiles whose agent gets a matter before the user does."""
+        said = self.ctx.get_config("stewards", "") if self.main else self.setting("stewards", "")
+        parts = [one.partition(":") for one in str(said or "").replace("，", ",").replace("：", ":").split(",")]
+        return {name.strip(): how.strip().lower() != "quiet" for name, _, how in parts if name.strip()}
+
     def engine(self, led):
         me = self.multica().me() if self.multica().ready() else dict(id="", name="")
         return engine.Engine(led, me, self.setting("auto_restart", True))

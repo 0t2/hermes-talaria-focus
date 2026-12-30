@@ -11,10 +11,16 @@ import time
 from . import text
 
 BOARD, NAME = "talaria-focus", "Focus 等你處理"
+HAND, HAND_NAME = "talaria-focus-hand", "Focus 交給代理"        # the cards that agents work on. The first board is not for them
 OPEN = ("triage", "todo", "scheduled", "ready", "running", "review", "blocked")
 OWNER = "你"        # no profile has this name, so the dispatcher never works on these cards
 AGAIN = 600         # boards, subscriptions and finished cards are read again this often
 GONE = re.compile(r"not found|does not exist|is archived")         # how the kanban tools say that a card or a board is no longer there
+
+
+def ours(slug):
+    """A board that Focus made for itself. Nothing on it is news from the user's own work."""
+    return slug == BOARD or slug.startswith(BOARD + "-")
 
 
 class Refused(Exception):
@@ -52,10 +58,15 @@ def rows(text):
     return json.loads(text[start:]) if start is not None else []
 
 
+def enabled(profile):
+    """This profile has the plugin, and it is switched on there."""
+    return any(p["name"] == "talaria-focus" and p["status"] == "enabled" for p in rows(hermes("plugins", "list", "--user", "--json", profile=profile)))
+
+
 class Boards:
     def __init__(self, tool, ledger, chat_of):
         self.tool, self.ledger, self.chat_of = tool, ledger, chat_of        # ctx.dispatch_tool; session id -> chat or None
-        self.cards, self.lists, self.sessions = {}, [], {}
+        self.cards, self.lists, self.sessions, self.who = {}, [], {}, {}    # who: card -> the profile it is assigned to
         self.full = self.there = 0
 
     def ask(self, name, **args):
@@ -104,7 +115,7 @@ class Boards:
         for board in self.lists:
             with noted(faults):
                 for row in rows(kanban("list", "--json", "--sort", "created-desc", "--archived", board=board)):
-                    self.sessions[row["id"]] = row.get("session_id") or ""
+                    self.sessions[row["id"]], self.who[row["id"]] = row.get("session_id") or "", row.get("assignee")
                     if row["id"] not in self.cards:
                         with noted(faults):
                             self.show(board, row["id"])
@@ -136,7 +147,7 @@ class Boards:
         until = next((e["data"].get("scheduled_until") for e in reversed(events) if e["kind"] == "scheduled"), None)
         before = self.cards.get(one) or {}
         self.cards[one] = dict(
-            id=one, board=board, title=task["title"], body=task["body"] or "", status=task["status"], created=task["created_at"], result=task["result"] or "",
+            id=one, board=board, hand=board == HAND, title=task["title"], body=task["body"] or "", status=task["status"], created=task["created_at"], result=task["result"] or "",
             chat=before.get("chat"), until=until if task["status"] == "scheduled" else None, events=events,
             runs=[dict(started=r["started_at"] or 0, ended=r["ended_at"], summary=r["summary"] or "") for r in got["runs"]],
             comments=[dict(at=c["created_at"], by=c["author"], text=c["body"]) for c in got["comments"]])
@@ -184,6 +195,16 @@ class Boards:
                           "--idempotency-key", key, "--created-by", BOARD, "--json"))
         return out["id"]
 
+    def hand(self, key, title, body, chat):
+        """A card that the agent of this chat's profile works on. No chat is subscribed to it, so its end wakes nobody. The same key gives the same card."""
+        if HAND not in self.lists:
+            hermes("kanban", "boards", "create", HAND, "--name", HAND_NAME, "--description", "Talaria Focus")
+            self.lists.append(HAND)
+        one = rows(kanban("create", title[:200], f"--body={body}", "--assignee", chat["profile"], "--idempotency-key", key, "--created-by", BOARD,
+                          "--max-runtime", "30m", "--max-retries", "1", "--json", board=HAND))["id"]
+        self.remember(one, [chat])
+        return one
+
     def wake(self, one, chat, reason="", finished=""):
         """Exactly one wake of that chat: subscribe first, then the one event."""
         who = ["--user-id", chat["user_id"]] if chat.get("user_id") else []
@@ -203,10 +224,10 @@ class Boards:
             return "confirmation" in str(e)                          # opened, and it holds a lost turn that only the user may drop
         return True
 
-    def own(self, one):
+    def own(self, one, board=BOARD):
         """A card on the own board as Hermes shows it, or None when it is archived or gone."""
         try:
-            got = self.ask("kanban_show", board=BOARD, task_id=one)
+            got = self.ask("kanban_show", board=board, task_id=one)
         except Refused as e:
             if GONE.search(str(e)):
                 return None
@@ -278,14 +299,14 @@ class Boards:
                 raise
             # It was never subscribed, or Hermes has cleaned up.
 
-    def drop(self, one, chat=None):
+    def drop(self, one, chat=None, board=BOARD):
         """Take a card away without a sound."""
         if chat:
             self.mute(one, chat)
         try:
-            kanban("archive", one)
+            kanban("archive", one, board=board)
         except Refused:
-            if self.own(one):
+            if self.own(one, board):
                 raise
 
     def own_cards(self):

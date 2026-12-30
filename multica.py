@@ -27,7 +27,7 @@ FEW = 3             # the server may stay silent about the history of so many is
 QUOTA = 5 * 3600    # by then an account usually has quota again
 NETWORK = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR")
 FIELDS = ("id,identifier,title,status,status_category,assignee_type,assignee_id,parent_issue_id,blocked_by,blocked_count,"
-          "created_at,updated_at,revision")
+          "created_at,updated_at,revision,project_id,creator_type,creator_id,metadata")
 BUILT_IN = ("backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled")
 SAME = {"unstarted": "todo", "started": "in_progress", "closed": "cancelled"}       # the other categories carry a built-in name
 ENDED = ("completed", "failed", "cancelled")
@@ -48,6 +48,13 @@ class Down(Exception):
 
 class Missing(Down):
     """The thing itself is not there (any more)."""
+
+
+def home(row):
+    """The chat that ordered this issue, as it was written on it when it was opened: "profile/chat id". Anything else counts as nothing."""
+    said = (row.get("metadata") or {}).get("hermes_chat")
+    found = re.fullmatch(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)", said) if isinstance(said, str) else None
+    return dict(profile=found[1], chat_id=found[2]) if found else None
 
 
 def seconds(stamp):
@@ -80,6 +87,12 @@ def parse_runs(rows):
 
 def parse_wakeups(rows):
     return [dict(id=w["id"], kind=w["kind"], next=seconds(w["next_fire_at"]), expires=seconds(w["expires_at"])) for w in rows if w["enabled"]]
+
+
+def unclicked(record):
+    """A question card still waits here. Dismissing one leaves no trace on the issue."""
+    return record["status"] not in CLOSED and any(
+        c.get("card") == "open" and not any(a["who"] == "member" and a["at"] > c["at"] for a in record["comments"]) for c in record["comments"])
 
 
 def moving(record, now):
@@ -196,6 +209,24 @@ class Multica:
     def machines(self, fresh=False):
         return self._kept("machines", fresh, lambda r: dict(name=r.get("custom_name") or r["name"], online=r["status"] == "online"), "runtime", "list")
 
+    def leads(self):
+        """The agent that leads each project for the user."""
+        return self._maybe("projects", lambda r: r.get("lead_agent_id") or "", "project", "list")
+
+    def leaders(self):
+        """The agent that leads each squad."""
+        return self._maybe("squads", lambda r: r.get("leader_id") or "", "squad", "list")
+
+    def _maybe(self, name, make, *args):
+        """Like _kept, for what is good to know. A Multica that has none, or does not tell, must not hold up the rest."""
+        try:
+            return self._kept(name, False, make, *args)
+        except Down as error:
+            log.warning("talaria-focus: the %s cannot be read: %s", name, error)
+            known = self._cache.get(name, (0, {}))[1]
+            self._cache[name] = time.monotonic(), known                 # not again for every issue
+            return known
+
     def spent(self, runtime):
         """The last run there ended for want of quota, and not long ago. A cancelled run says nothing about the account."""
         ended = [r for i in self.issues.values() for r in i["runs"] if r["runtime"] == runtime and r["ended"] and r["state"] != "cancelled"]
@@ -224,7 +255,10 @@ class Multica:
                     status=self._status(row), since=seconds(row["updated_at"]), mover="", created=seconds(row["created_at"]),
                     assignee=dict(type=row["assignee_type"] or "", id=row["assignee_id"] or ""), parent=row["parent_issue_id"] or "",
                     blockers=held or ["?"] * bool(row["blocked_count"]),      # counted, but in a project we may not see
-                    children=[], revision=row["revision"], moves=[], comments=[], handoffs=[], runs=[], wakeups=[])
+                    creator=(row.get("creator_id") or "") if row.get("creator_type") == "member" else "",
+                    lead=self.leads().get(row.get("project_id"), "") if row.get("project_id") else "",
+                    children=[], home=home(row), leader=self.leaders().get(row["assignee_id"], "") if row["assignee_type"] == "squad" else "",
+                    revision=row["revision"], moves=[], comments=[], handoffs=[], runs=[], wakeups=[])
 
     def _fill(self, record, part, rows):
         if part == "runs":
@@ -240,7 +274,8 @@ class Multica:
                                     to=self._kinds.get(d.get("to"), d.get("to"))) for r, d in acts if r["action"] in MOVES]
             record["comments"] = [dict(id=r["id"], at=seconds(r["created_at"]), who=r["actor_type"], by=r["actor_id"],
                                        name=r.get("actor_name") or names.get(r["actor_id"], {}).get("name", ""), text=r.get("content") or "",
-                                       parent=r.get("parent_id") or "") for r in rows if r["type"] == "comment" and not r.get("deleted_at")]
+                                       parent=r.get("parent_id") or "",
+                                       **(dict(card="closed" if r.get("question_answered_at") else "open") if r.get("question") else {})) for r in rows if r["type"] == "comment" and not r.get("deleted_at")]
             record["handoffs"] = [dict(id=r["id"], at=seconds(r["created_at"]), by=r["actor_id"], kind=d["kind"], reason=d.get("reason") or "",
                                        to=d.get("to_id") or "", comment=d.get("comment_id") or "") for r, d in acts if r["action"] == "squad_handoff"]
 
@@ -270,6 +305,8 @@ class Multica:
             was = old.get(i)
             if was and was["revision"] == r["revision"]:
                 r.update({k: was[k] for k in HISTORY})
+                if unclicked(r):
+                    full.add(i)
             elif was or r["status"] not in CLOSED or floor is not None and r["since"] >= floor:
                 full.add(i)
                 if was or now - r["since"] < OVERLAP:

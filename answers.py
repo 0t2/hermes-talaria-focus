@@ -134,7 +134,8 @@ def split(words):
     """(quoted lines, the rest). Talaria puts a quotation in front as plain Markdown."""
     lines = words.strip().splitlines()
     cut = next((n for n, line in enumerate(lines) if line.strip() and not line.lstrip().startswith(">")), len(lines))
-    return "\n".join(line.lstrip()[1:].strip() for line in lines[:cut] if line.strip()), "\n".join(lines[cut:]).strip()
+    quoted = "\n".join(line.lstrip()[1:].strip() for line in lines[:cut] if line.strip())
+    return text.unled(quoted).removeprefix(text.NEWS), "\n".join(lines[cut:]).strip()
 
 
 def strip(words, code):
@@ -314,9 +315,11 @@ def waiting(led, chat, words, last):
     gone = led.rows("SELECT * FROM items WHERE state='closed' AND kind IN ('ask','look','stopped') AND IFNULL(why,'')<>'answered' AND closed>? ORDER BY closed", time.time() - FRESH)
 
     def of(code):
-        """Open matters of an issue. The user means what was told, and another one may still be in its first minutes."""
-        every = [i for i in asked if i["code"] == code]
-        return [i for i in every if i["state"] not in ("new", "restarted")] or every[-1:]
+        """Open matters of an issue. The user means what was told, and another one may still be in its first minutes.
+        What an agent asks on the card that it got about the issue is one of them."""
+        cards = [r["card"] for r in led.rows("SELECT h.card FROM hands h JOIN items i ON i.key=h.item WHERE i.code=?", code)]
+        every = [i for i in asked if i["code"] == code or i["ref"] in cards]
+        return [i for i in every if i["state"] not in ("new", "restarted", "handed")] or every[-1:]
 
     def meant(code):
         """What the issue number may mean. The words to go on mean a stop that was told behind the question, also when it is over by now."""
@@ -504,7 +507,7 @@ def fresh(focus, led, item):
         return record, found if found and found["source"] == item["detail"]["source"] else None
     source, work = focus.multica(), focus.engine(led)
     record = source.reread(item["ref"], now)
-    found = record and rules.judge(record, now, source.me())
+    found = record and (rules.judge(record, now, source.me()) or rules.silent(record, source.issues, now, source.me()))
     return record, next((one for one in rules.parts(found) if work.same(item, one, record)), None)
 
 
@@ -753,7 +756,7 @@ def started(source, issue, comment, wait=12):
 def on_card(focus, led, row, item, state):
     """Hermes' own card: leave the words, then release it. A second question on one card is released by the user only."""
     boards, (card, found) = focus.boards(led), fresh(focus, led, item)
-    said = "使用者在對話裡回答：「" + PULL.sub(r"\1", row["words"]) + "」"       # a pull request link would hold the card back for a day
+    said = text.ANSWERED + PULL.sub(r"\1", row["words"]) + "」"       # a pull request link would hold the card back for a day
 
     others = led.one("SELECT COUNT(*) AS n FROM answers a JOIN items i ON i.key=a.item WHERE i.ref=? AND a.words=? AND a.comment IS NOT NULL AND a.submission<>?",
                      item["ref"], row["words"], row["submission"])["n"]

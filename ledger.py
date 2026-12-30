@@ -12,6 +12,7 @@ CREATE INDEX IF NOT EXISTS items_ref ON items(ref, state);
 CREATE TABLE IF NOT EXISTS notices(
   id INTEGER PRIMARY KEY, chat TEXT, card TEXT, old TEXT, about TEXT, text TEXT, made REAL, rung REAL, woken REAL, read REAL, state TEXT, again INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS restarts(key TEXT PRIMARY KEY, ref TEXT, at REAL, token TEXT, text TEXT, parent TEXT, comment TEXT, run TEXT, state TEXT);
+CREATE TABLE IF NOT EXISTS hands(card TEXT PRIMARY KEY, item TEXT, ref TEXT, at REAL, shown TEXT, said TEXT, state TEXT);
 CREATE TABLE IF NOT EXISTS answers(
   submission TEXT PRIMARY KEY, item TEXT, words TEXT, at REAL, chat TEXT, parent TEXT, comment TEXT, run TEXT, state TEXT, note TEXT, seen REAL,
   failed REAL, told REAL, busy REAL, follows TEXT);
@@ -19,6 +20,9 @@ CREATE TABLE IF NOT EXISTS routes(card TEXT PRIMARY KEY, chat TEXT);
 CREATE TABLE IF NOT EXISTS recent(id TEXT PRIMARY KEY, at REAL, detail TEXT);
 """
 # new: held back until it has lasted. told: Hermes said it. listed: on the board only. sent: said in the chat. restarted: Focus let it go on.
+# handed: the agent of the chat's profile has a card about it. Each such card is a row of hands: what it showed of a question, what the agent wrote at the end.
+# hands.state: open, report (finished, and the chat has to hear of it), broke (the same for a card that failed after its matter was closed), done,
+# back (the matter still stands, so the user gets it), over (it ended without the agent).
 # items.shown is what the chat last saw of a question, {comment, preview, gist}. items.was is the state before it was closed.
 # notices.card wakes the chat now, notices.old lists the cards that did so before, separated by spaces. notices.about lists the item keys, null for
 # a message that is about no item. made: written down. rung: the event that wakes the chat was made. woken: its turn began. read: it stands in the chat.
@@ -29,7 +33,7 @@ CREATE TABLE IF NOT EXISTS recent(id TEXT PRIMARY KEY, at REAL, detail TEXT);
 # meta own:<chat_id> lists what the plugin itself said in the chat's newest answer. meta numbers:<chat_id> is {number: item key} of the last
 # numbered list that it showed there.
 # recent.detail is a row of recent.py, one for each issue. meta pages is {page: [card, mark of the words on it]} of the data cards for the apps.
-OPEN = ("new", "told", "listed", "sent", "restarted")
+OPEN = ("new", "told", "listed", "sent", "restarted", "handed")
 
 
 class Ledger:

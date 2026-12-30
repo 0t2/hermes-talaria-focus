@@ -45,11 +45,27 @@ The plugin looks at Multica and your Hermes boards about once a minute. It write
 | Agents stopped at Multica's hand-off limit | Asks them to go on first. It tells you only when that does not work. See [Stopped work](#stopped-work). |
 | A run failed, an agent's quota is used up, or its machine is offline | Tells you the reason after 5 minutes. |
 | Work is put off for more than an hour | Tells you once, with the time it goes on. |
+| An issue that [names its chat](#name-the-chat-on-the-issue) has stood still for 2 hours, with everything below it | Tells you once, unless something runs, waits for you or is planned. What waits for an event, a colleague or another issue gets 24 hours. |
 | A Hermes card stops to ask you something | Hermes already sends a message for this. The plugin puts the question itself into that message. |
 
 Several matters for one chat are put into one message. If the chat has just had another reply, the plugin waits about a minute. If the chat is busy, it waits for the running reply, ten minutes at most, and then leaves the message to Hermes to deliver.
 
+Messages that tell you about one of these cases start with `Focus · `. When a Hermes card is done or has failed, the chat's own agent reports it, and the plugin puts a line with the same mark and the state of the card in front. The Talaria Android app can use the mark to notify you only about such messages, and about an agent that waits for you in a chat.
+
+The result of a scheduled task gets such a line too, `Focus · 排程「name of the task」：`, when an agent writes it: in the task's own run, or in the Bot Chat when the output of a script goes there. The output of a script that Hermes delivers anywhere else, or only keeps, never passes an agent and has no mark. Neither has a run in which the agent has nothing to report or that failed. When a script fails and its error goes to the Bot Chat, the agent's reply there does get the line.
+
 What was already waiting when you installed the plugin is only listed on [the board](#the-board).
+
+## Name the chat on the issue
+
+The plugin finds the chat of an issue through the Hermes card that ordered it. The agent that opens an issue can also write the chat on it. This is exact, and it needs no card:
+
+```bash
+multica issue metadata set LAB-12 --key hermes_chat --type string \
+  --value "default/$HERMES_SESSION_CHAT_ID"
+```
+
+Put the name of the profile in place of `default`. Issues below that one belong to the same chat and need nothing. Only an issue that names its chat is watched for standing still. Reply `繼續` to such a message, and the plugin asks the project's Lead Agent to go on, or the agent that last worked on the issue when the project has none.
 
 ## Answer in the chat
 
@@ -101,6 +117,34 @@ hermes -p default talaria-focus restart off
 
 `restart on` switches them on again. Either takes effect within a minute. Replying `繼續` works in both cases.
 
+## Let an agent handle it first
+
+By default every matter goes to you. For a profile of your choice, its agent can get it first and ask you only when it has to:
+
+```sh
+hermes -p default talaria-focus hand work on
+```
+
+| Setting | Who gets the matter | When the agent is done |
+|---|---|---|
+| `off` (default) | You | |
+| `on` | The agent of the profile | You are told once in the chat, with the result the agent wrote |
+| `quiet` | The agent of the profile | Nothing is said, unless you answered a question on the way |
+
+`hand` without anything behind it lists the setting of every profile. A change takes effect within a minute.
+
+When an issue that belongs to a chat of this profile waits for you, is done or has stopped, the plugin waits 5 minutes as usual. Then it opens a Hermes card for the agent, on a board named `Focus 交給代理` ("Focus, handed to agents"). The card holds the original words, the link and a fixed instruction. Hermes starts the agent in the background, and the agent goes by its own rules.
+
+- **It finishes the card:** the matter is settled. You hear of the issue again only when something new comes up. If the question on the issue still has no answer by then, you get it after all, together with what the agent wrote. If you had answered the agent on its card, the plugin writes your answer on the issue instead, with the question behind it.
+- **It needs you:** it stops the card with one question. You see that question in the original chat and answer as always. Your words go to the card, and the agent goes on. It can ask once on a card. If it asks a second time, the card is archived and you get the original matter, with that second question.
+- **It fails, takes longer than 30 minutes or has not begun after 10 minutes:** you are told the original matter, with a line that the agent did not take it. The 10 minutes do not run while the agent works on another card. If the agent had already acted on the issue, you are told that its work broke off.
+
+The agent has one card at a time for an issue. What comes up there meanwhile waits until that card has ended. If you take the agent's question off the board below, its card is archived and the matter is closed. The same issue goes to the agent at most five times in 24 hours, and after that to you. If you answer the issue yourself before the agent has begun, the card is taken back. Work at a hand-off limit is still restarted first, and work that is put off is only listed on the board below.
+
+`quiet` only leaves out the reports about work that needed nothing from you. Questions, work that broke off and what became of your own answers still reach you. For the rest, make sure that the agent reports in some other way.
+
+The plugin has to be installed in the profile too. Otherwise its matters are only listed, and `hand` warns you about that.
+
 ## The board
 
 The plugin keeps a Hermes board named `Focus 等你處理` ("Focus, waiting for you"). It lists everything it has told you about that is still open, and matters for which it found no chat, or more than one.
@@ -124,7 +168,7 @@ Install it in the default profile, where the background work runs:
 hermes -p default plugins install 0t2/hermes-talaria-focus --enable
 ```
 
-The installer lists the two settings and asks whether to edit them now. Press Enter to keep them.
+The installer lists the three settings and asks whether to edit them now. Press Enter to keep them.
 
 Then run the same line for every other profile whose chats should get messages, here `work`:
 
@@ -188,14 +232,15 @@ the gateway: a restart interrupts the chats that are running, this one included.
 
 | Command | What it does |
 |---|---|
-| `hermes -p default talaria-focus status` | Shows whether it is running, when it last checked, whether Multica can be read, whether automatic restarts are on, and how many matters wait for you |
+| `hermes -p default talaria-focus status` | Shows whether it is running, when it last checked, whether Multica can be read, whether automatic restarts are on, which profiles get matters first, and how many matters wait for you |
 | `hermes -p default talaria-focus off` | Switches Focus off for a while; `on` switches it on again |
 | `hermes -p default talaria-focus restart off` | Switches only the automatic restarts off; `on` switches them on |
+| `hermes -p default talaria-focus hand work on` | Lets the agent of the profile `work` handle matters first; `quiet` does the same without reports of finished work, `off` ends it |
 | `hermes -p default talaria-focus test` | Sends a test message to the chat you used last, within two minutes |
 
 **Switching it off for a while.** `off` works within seconds and needs no restart. As long as it is off, you get no messages, your replies are not written back and nothing is restarted. After `on`, whatever still waits for you is listed on the board, without a message for each. Work that finished in the meantime is not reported.
 
-Both switches are ordinary Hermes plugin settings, named `active` and `auto_restart`, so any client that shows plugin settings can offer them. The settings of the `default` profile decide for all profiles.
+The switches are ordinary Hermes plugin settings, named `active` and `auto_restart`, so any client that shows plugin settings can offer them. The profiles whose agent goes first are in the setting `stewards`, separated by commas. `:quiet` behind a name means no reports of finished work, for example `work, default:quiet`. The settings of the `default` profile decide for all profiles.
 
 Do not use `hermes plugins disable` for this: a running gateway keeps the plugin until it restarts.
 
@@ -205,17 +250,17 @@ Do not use `hermes plugins disable` for this: a running gateway keeps the plugin
 hermes -p default talaria-focus uninstall
 ```
 
-This removes the plugin from every profile, together with its board, its subscriptions and its data. Comments already written to Multica stay. If it is interrupted, run the line it printed at the start, and it does the rest.
+This removes the plugin from every profile, together with its boards, its subscriptions and its data. Comments already written to Multica stay. If it is interrupted, run the line it printed at the start, and it does the rest.
 
-Use this command and not `hermes plugins remove`, which leaves the board and the data behind.
+Use this command and not `hermes plugins remove`, which leaves the boards and the data behind.
 
 ## What it does on your machine
 
 **In Hermes.** It uses these plugin hooks: `on_kanban_dispatch_tick`, `pre_llm_call`, `pre_tool_call`, `transform_llm_output`, `on_session_end` and the `llm_execution` middleware. For the rest it uses the board tools and the `hermes` and `multica` commands. It does not change Hermes itself. To find and read stored chats, it also imports a few of Hermes' own Python modules, so a Hermes update may require an update of the plugin.
 
-**With your chats.** It reads them to find out whether you have already been told something. While it handles your answer, it keeps the chat's agent from writing the same answer a second time. It also keeps agents from changing its board.
+**With your chats.** It reads them to find out whether you have already been told something. While it handles your answer, it keeps the chat's agent from writing the same answer a second time. It also keeps agents from changing the board `Focus 等你處理`.
 
-**Model calls.** Its own notices cost no model call. Short answers such as `可以`, `ok` or `A` need none either. For a longer message that may be an answer, the model of the chat makes one small check of which question it answers. A message that answers several issues at length may need one check for each. The check contains the open questions, the end of the assistant's last message and your message.
+**Model calls.** Its own notices cost no model call. Short answers such as `可以`, `ok` or `A` need none either. For a longer message that may be an answer, the model of the chat makes one small check of which question it answers. A message that answers several issues at length may need one check for each. The check contains the open questions, the end of the assistant's last message and your message. When an agent handles matters first, each card is one run of that agent in the background, with its usual model.
 
 **On Multica.** It uses the sign-in of the `multica` command, so its comments appear under your name. It writes only two kinds:
 
@@ -224,7 +269,7 @@ Use this command and not `hermes plugins remove`, which leaves the board and the
 
 It does not change the status of an issue, merge or deploy. Agents in Multica may start working because of these comments, as they do when you write one yourself.
 
-**On Hermes cards.** It leaves your answer as a comment and releases the card.
+**On Hermes cards.** It leaves your answer as a comment and releases the card. It opens cards for an agent only for the profiles you named in `stewards`. What the agent then does, on Multica or elsewhere, follows its own rules and permissions.
 
 **Data.** One database, `focus.db`, in a folder of its own under `plugin-data` in your root Hermes home (usually `~/.hermes`). It holds titles, questions and your answers, and no sign-in data.
 
@@ -233,10 +278,15 @@ It does not change the status of an issue, merge or deploy. Agents in Multica ma
 ## Limits
 
 - **Texts are in Traditional Chinese only** for now. Short answers are understood in Chinese and English.
-- **The chat is found through a Hermes card.** A card that was ordered from the chat has to name the issue number, for example `LAB-12`. If there is no such card, or if several chats fit, the matter is only listed on the board. The plugin does not guess.
-- **An issue has to say that it needs you.** An agent's comment has to mention you, start with `[WAIT-HUMAN]` or ask you by name, or the issue has to be handed to you. An issue that is only set to blocked, without such a comment, is not reported.
+- **The chat is found through a Hermes card,** unless the issue [names it](#name-the-chat-on-the-issue). A card that was ordered from the chat has to name the issue number, for example `LAB-12`. If there is no such card, or if several chats fit, the matter is only listed on the board. The plugin does not guess.
+- **An issue has to say that it needs you.** An agent has to post a question card for you, mention you, start a comment with `[WAIT-HUMAN]` or ask you by name, or the issue has to be handed to you. An issue that is only set to blocked, without such a comment, is not reported.
+- **Question cards stay open in Multica.** A question card, with options to click, is reported like any other question. Your reply is written as a comment under it and the agent goes on, but Multica still shows the card as unanswered, because its command line cannot answer one. Dismiss it there if it bothers you.
+- **Decisions passed on by a project's Lead Agent** settle a question only when the Lead Agent has written on the issue after it and the issue has left "blocked" or "in review" since. Until then it stays on the list.
 - **Local Hermes chats only.** Answers from messaging platforms are not picked up.
 - **A second question on the same Hermes card:** your answer is left on the card, but you have to release the card on its board yourself.
+- **An agent that handles matters first uses the same Multica sign-in as you.** Its comments appear under your name, and the plugin cannot tell them from yours. What it has to ask you about is up to its own rules.
+- **In the Talaria apps** an issue that such an agent is handling still counts as stuck on the Recent page.
+- **An issue that such an agent opens** is found through its card like any other. The agent has to name the number on that card, and the fixed instruction tells it to.
 - **Hermes hides what looks like a phone number or a key** in card comments. The receipt tells you when that happened.
 - **The gateway has to run.** Nothing is checked or sent while it is stopped.
 - **One Multica sign-in,** in the workspace that the `multica` command is set to.

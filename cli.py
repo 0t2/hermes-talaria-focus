@@ -1,4 +1,4 @@
-"""hermes talaria-focus status | restart on|off | test | uninstall"""
+"""hermes talaria-focus status | restart on|off | hand <profile> on|quiet|off | test | uninstall"""
 import fcntl
 import os
 import shutil
@@ -11,6 +11,7 @@ from .worker import claim
 PLUGIN = "talaria-focus"
 CLOSED = "關著。要打開請執行 hermes -p default talaria-focus on"
 OFF = "沒有在跑。剛裝好的話等一分鐘再試，不然請確認 hermes gateway 已啟動，而且 kanban.dispatch_in_gateway 沒有關掉"
+DONE = {True: "處理完會回報", False: "處理完不回報"}
 AGAIN = f"hermes -p {{0}} plugins enable {PLUGIN} && hermes -p {{0}} {PLUGIN} uninstall"        # a broken-off removal has switched it off already
 
 
@@ -21,12 +22,15 @@ def arguments(parser):
     parts.add_parser("on", help="再打開")
     flip = parts.add_parser("restart", help="交接被擋時要不要自動接回去")
     flip.add_argument("value", choices=["on", "off"])
+    first = parts.add_parser("hand", help="這個 profile 的事要不要先交給它的代理。quiet：處理完不回報。不帶參數就列出目前的設定")
+    first.add_argument("profile", nargs="?")
+    first.add_argument("value", nargs="?", choices=["on", "quiet", "off"])
     parts.add_parser("test", help="送一則測試通知到最近用過的對話")
     parts.add_parser("uninstall", help="停掉並移除 Focus 和它留下的資料")
 
 
 def run(focus, args):
-    return dict(status=status, on=switch, off=switch, restart=restart, test=test, uninstall=uninstall).get(args.focus_command or "status")(focus, args) or 0
+    return dict(status=status, on=switch, off=switch, restart=restart, hand=hand, test=test, uninstall=uninstall).get(args.focus_command or "status")(focus, args) or 0
 
 
 def running(focus):
@@ -53,6 +57,14 @@ def reading(focus, on, read, begun, now):
     return "讀得到" if now - read < 180 else f"讀不到，停在 {text.clock(read, now)}（連不上，或登入過期了）"
 
 
+def equipped(profile):
+    """Focus is on in this profile, as far as anybody can tell."""
+    try:
+        return board.enabled(profile)
+    except board.Refused:
+        return True
+
+
 def there(chat):
     """The chat still exists, as far as anybody can tell."""
     try:
@@ -69,6 +81,8 @@ def status(focus, args):
         print("上次檢查：" + (text.clock(last, now) if last else "還沒有"))
         print("Multica ：" + reading(focus, on and focus.on and not broken, led.get("read"), led.get("begun") or 0, now))
         print("自動接續：" + ("開" if auto else "關"))
+        first, busy = focus.stewards(), sum(i["state"] == "handed" for i in led.open_items())
+        print("先交給代理：" + ("、".join(f"{name}（{DONE[tells]}）" for name, tells in first.items()) or "沒有") + (f"，處理中 {busy} 件" if first or busy else ""))
         count = sum(i["kind"] in ("ask", "look", "stopped") and i["state"] in ("told", "listed", "sent") for i in led.open_items())
         print(f"等你處理：{count} 件（看板「{board.NAME}」）")
         if led.get("error"):
@@ -78,6 +92,26 @@ def status(focus, args):
 def restart(focus, args):
     on = args.value == "on"
     return store(focus, "auto_restart", on, f"restart {args.value}", f"自動接續已{'開啟' if on else '關閉'}，一分鐘內生效。")
+
+
+def hand(focus, args):
+    first, known = focus.stewards(), chats.profiles()
+    if not args.value:
+        for name in dict.fromkeys([*known, *first]):
+            print(f"{name}：" + ("開，" + DONE[first[name]] if name in first else "關"))
+        return 0
+    if args.value != "off" and args.profile not in known:
+        print(f"沒有名為 {args.profile} 的 profile", file=sys.stderr)
+        return 1
+    first.pop(args.profile, None)
+    if args.value != "off":
+        first[args.profile] = args.value == "on"
+    said = "會直接告訴你" if args.value == "off" else f"會先交給它的代理，{DONE[first[args.profile]]}"
+    code = store(focus, "stewards", ", ".join(name + ("" if tells else ":quiet") for name, tells in first.items()), f"hand {args.profile} {args.value}",
+                 f"{args.profile} 的事{said}，一分鐘內生效。")
+    if not code and args.value != "off" and not equipped(args.profile):
+        print(f"注意：{args.profile} 沒有啟用 Focus，所以它的事只會列在看板，不會交給代理。請先執行 hermes -p {args.profile} plugins install 0t2/hermes-talaria-focus --enable")
+    return code
 
 
 def switch(focus, args):
@@ -137,10 +171,11 @@ def remove(folder, homes, names):
             time.sleep(1)
     else:
         return "背景工作停不下來。請先執行 hermes gateway restart，再執行一次："
-    if any(b["slug"] == board.BOARD for b in board.rows(board.hermes("kanban", "boards", "list", "--json"))):
-        for sub in board.rows(board.kanban("notify-list", "--json")):
-            board.kanban("notify-unsubscribe", "--platform", sub["platform"], "--chat-id", sub["chat_id"], sub["task_id"])
-        board.hermes("kanban", "boards", "rm", board.BOARD, "--delete")
+    there = [b["slug"] for b in board.rows(board.hermes("kanban", "boards", "list", "--json"))]
+    for slug in (one for one in (board.BOARD, board.HAND) if one in there):
+        for sub in board.rows(board.kanban("notify-list", "--json", board=slug)):
+            board.kanban("notify-unsubscribe", "--platform", sub["platform"], "--chat-id", sub["chat_id"], sub["task_id"], board=slug)
+        board.hermes("kanban", "boards", "rm", slug, "--delete")
     for one in folder.glob("focus.db*"):
         one.unlink()
     for name in reversed(names):                                     # default last, so that the line shown above works until then
@@ -153,4 +188,4 @@ def remove(folder, homes, names):
         (home / "cache" / "plugin-update-locks" / (PLUGIN + ".lock")).unlink(missing_ok=True)
         shutil.rmtree(home / "plugin-data" / folder.name, ignore_errors=True)
     shutil.rmtree(folder, ignore_errors=True)
-    print("已移除：" + "、".join(names) + " 的外掛、看板「" + board.NAME + "」、訂閱和紀錄。寫進 Multica 的留言會留著。")
+    print("已移除：" + "、".join(names) + " 的外掛，以及它的看板、訂閱和紀錄。寫進 Multica 的留言會留著。")

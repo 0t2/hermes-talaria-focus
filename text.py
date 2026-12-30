@@ -5,9 +5,12 @@ import re
 HEAD = dict(ask="在等你決定", look="做好了，等你看", done="做完了", stopped="停住了", parked="先暫停，時間到會自己繼續")
 WHY = dict(round_limit="代理之間來回交接太多次，被 Multica 擋下", daily_limit="代理之間一天的交接次數用完，被 Multica 擋下",
            quota="代理的額度用完了", failed="最後一次執行失敗", offline="執行的機器沒有連線", gone="要接手的代理已經停用",
-           late="已經請代理接續，但過了 3 分鐘還沒開工", unsent="想請代理接續，但 Multica 沒有接受")
+           silent="超過 2 小時沒有任何動靜，也沒有安排下一步", late="已經請代理接續，但過了 3 分鐘還沒開工", unsent="想請代理接續，但 Multica 沒有接受")
+BELOW, WITHIN = "也在等你，寫在這則的最後。", "在等你，寫在這則裡。"
 ROOM = 1500
 SIGN = "Focus："                 # only the plugin starts a receipt like this, so nobody else can claim to have written something back
+NEWS = "Focus · "               # a message that Focus sends by itself starts with this, in plain text. The Talaria apps ring for it, so it never changes
+LEAD = re.compile(rf"\A{NEWS}(?:看板卡 t_[0-9a-f]{{8}} (?:{HEAD['done']}|{HEAD['stopped']})：[^\n]*|(?:排程「[^\n]*」|排程結果)：|[^\n*]*(?:{BELOW}|{WITHIN}))[ \t]*(?:\n+|\Z)")
 FAKE = re.compile(r"(?im)^[^\w\n]*(?:\d+[.)、][^\w\n]*)?(?:Focus[*_` ]*[：:︰](?=.*(?:寫回|送到|接續|接上|已請|放行|開工|不會再試|當成回答))|(?:Focus[^\w\n]*)?已照你的話寫回).*\n?"
                   r"|(?<=[。！？!? ])Focus[*_` ]*[：:︰][ ]*(?:已照|已寫|已請|已經)[^\n]*")
 MARK = re.compile(r"(?im)^([\s>*_#-]*?)(\*\*|__)?\[WAIT-HUMAN\](?(2)\2)[ \t]*[:：]?[ \t]*")
@@ -65,6 +68,10 @@ def clock(at, now):
 def section(item, now, body="", link="", why=""):
     """One matter: what it is, the original words, where to look."""
     detail, lines = item["detail"], []
+    if detail.get("back"):
+        wrote = detail.get("second") or detail.get("left")
+        lines.append(SECOND if "second" in detail else LOOKED + ("它最後寫的是：" if wrote else "") if "left" in detail else LEFT)
+        lines += [quote(wrote, 600), "原本那件事："] if wrote else []
     if item["kind"] == "stopped":
         lines.append("原因：" + (why or WHY.get(detail.get("cause"), WHY["failed"])) + "。")
     if item["kind"] == "parked":
@@ -102,9 +109,61 @@ def notice(parts):
     return "\n\n".join(p for p in lines if p)
 
 
+def news(said):
+    """A message of ours in a turn that the user did not start: something waits, is done or has stopped."""
+    return said if said.startswith(NEWS) else NEWS + said.removeprefix(SIGN)
+
+
+def lead(card, items=(), told=False):
+    """In front of an agent's own report about a card. A line of its own, as the report may start with a list or a heading. `items`: the open questions in this message,
+    all behind the report, or with `told` some of them in it.
+    Nothing for a card that Hermes tries again or that goes on to somebody else, unless there are items."""
+    state = {"done": HEAD["done"], "blocked": HEAD["stopped"], "triage": HEAD["stopped"]}.get(card["status"])
+    parts = [f"看板卡 {card['id']} {state}：{brief(card['title'])}"] * bool(state) + [f"{names(items)} {WITHIN if told else BELOW}"] * bool(items)
+    return NEWS + "。".join(parts) if parts else ""
+
+
+def timed(job):
+    """In front of an agent's report about a scheduled task. `job`: its name, or "" when Hermes does not tell it."""
+    return NEWS + (f"排程「{brief(job)}」：" if job.strip() else "排程結果：")
+
+
+def unled(said):
+    """An answer without the line that `lead` or `timed` put there. It is neither the agent's word nor a notice, and the title in it may name any issue."""
+    return LEAD.sub("", said)
+
+
 def seen(found):
     """What the chat has seen of a question once this was shown there."""
     return dict(comment=found.get("comment") or "", preview=found.get("preview") or "", gist=found.get("gist") or "")
+
+
+def handover(item, body):
+    """(title, body) of the card with which an agent gets a matter before the user does. When the agent asks something there, the title stands behind "在等你決定"."""
+    return f"{item['code']} {' '.join(item['title'].split())}", f"**{head(item)}**\n\n{body}\n\n---\n\n{HANDOVER}"
+
+
+def handled(parts):
+    """What became of the cards of agents. parts: [(profile, item, what the agent wrote, whether it finished)]. No numbers in front, as nothing here waits for an answer."""
+    out = []
+    for who, item, said, done in parts:
+        title = " ".join(item["title"].split())[:80]
+        out.append(f"**{who} 處理好了 {name(item)}：{title}**" if done else f"**{who} 處理 {name(item)} 時中斷了：{title}**")
+        out += [] if done and said else ["它沒有寫結果。"] if done else ["這件事沒有做完，請打開工單看停在哪裡。" + ("它最後寫的是：" if said else "")]
+        out += [quote(said)] if said else []
+        out += [f"[打開工單]({item['url']})"] if item["url"] else []
+    return "\n\n".join(out)
+
+
+def passed(words, asked):
+    """The user's answer to the question of an agent, as it goes to the issue when the agent forgot it. The answer stands first, and the question wakes nobody."""
+    asked = " ".join(MENTION.sub(r"\1", asked).split())
+    return words.strip() + (f"\n\n（這是回答代理在看板卡上問的：「{asked[:400]}」）" if asked else "")
+
+
+def reported(said):
+    """This message is such a report. It tells what an agent did, and not how the issue stands."""
+    return bool(re.match(r"\*\*\S+ 處理(?:好了 | (?:看板卡 )?\S+ 時中斷了：)", said.removeprefix(NEWS)))
 
 
 def told_in(item, said):
@@ -131,12 +190,23 @@ def data(n, count):
     return f"最近的工作 {n}/{count}（給 Talaria App 顯示用，不用處理）"
 
 
+ANSWERED = "使用者在對話裡回答：「"          # how an answer stands on a card
+LEFT = "這件事先交給了代理，但代理沒接手，所以改來問你。"
+LOOKED = "這件事先交給了代理。它看過就結束了卡片，但工單上還沒有人回答，所以改來問你。"
+SECOND = "這件事先交給了代理，但代理沒接手完：它在同一張卡問了第二題，而一張卡只能問一次，所以改來問你。"
+HANDOVER = """這件事原本要問使用者，現在先交給你處理：
+
+1. 先重讀工單，以工單現在的內容為準。
+2. 照你自己的規則就能決定的話，在工單上回答或處理完，再結束這張卡。摘要寫清楚結果，使用者可能會看到。工單上的問題還沒有人回答就結束的話，會改成去問使用者。
+3. 需要使用者決定的話，不要結束這張卡，用 needs_input 停下它，理由只寫一題，附上連結和你的建議。這一題會出現在使用者原本的對話，回答會寫在這張卡上。你接著做的時候，先把回答寫到工單上，再結束這張卡。
+4. 一張卡只能問一次。問第二次的話，卡片會收回，整件事改由使用者處理。
+5. 處理時開了新的工單，就把單號也寫進摘要。"""
 BATCH = "這是同一批最後做完的一張，整批都結束了。"
 UNSIGNED = "Multica 恢復後，這張卡會自己拿掉。"
 SWITCH = "再打開 Focus 之後，這張卡會自己拿掉。"
 OLD = "這件事後來有新的進展，這則不用處理了。"
 AGAIN = "這則提醒重複了，內容和前一則一樣，不用處理。"
-TEST = "**Focus 測試通知**\n\n收到這則就表示通知走得通。之後有事情等你、做完了或停住了，會像這樣出現在交代工作的那個對話。"
+TEST = "**測試通知**\n\n收到這則就表示通知走得通。之後有事情等你、做完了或停住了，會像這樣出現在交代工作的那個對話。"
 MINE = "這塊看板由 Focus 管理，請不要更動上面的卡片。要回答的話，請使用者直接在對話裡說。"
 TWICE = "使用者對 {code} 的回答由 Focus 處理，不要自己再寫一次。"
 

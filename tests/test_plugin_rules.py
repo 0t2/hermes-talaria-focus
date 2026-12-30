@@ -345,6 +345,54 @@ class Requests(Case):
         self.assertIsNone(self.kind(issue(comments=[comment(T, text % "m-somebody")])))
         self.assertIsNone(self.kind(issue(comments=[comment(T, text % ME["id"], "member")])))
 
+    def test_question_card(self):
+        words = "**Which orders go into the export**\n- Current filter (recommended)\n- All orders\n- Other (write your own answer)"
+        for status in ("in_progress", "in_review", "blocked"):
+            one = issue(status=status, comments=[comment(T, words, card="open")])
+            self.assertEqual(self.kind(one), "ask", status)
+            self.assertEqual(self.kind(one | dict(runs=[run(T)])), "ask", status)                   # no run can click it
+            one["comments"][0]["card"] = "closed"
+            self.assertIsNone(self.kind(one), status)
+        one = issue(comments=[comment(T, words + "\n" + SITE, card="open")])
+        self.assertTrue(rules.judge(one, T, ME)["asks"])
+        self.assertEqual(self.kind(one), "ask")
+        self.assertIsNone(self.kind(issue(comments=[comment(T, "[@Robin](mention://member/%s) " % ME["id"] + words, card="closed")])))
+
+    def test_question_card_is_settled(self):
+        one = issue(comments=[comment(T, "**Which colour**\n- Red\n- Blue", card="open")])
+        self.assertEqual(self.later(T, one), [("say", "ask", "LAB-1")])
+        self.see(T + HOUR, one | dict(comments=[dict(one["comments"][0], card="closed")]))          # dismissed, without a word
+        self.assertEqual(self.ledger.open_items(), [])
+        one["comments"].append(comment(T + HOUR, "Red", "member"))                                  # a plain reply leaves the card open
+        self.assertIsNone(self.kind(one))
+
+    def test_question_card_for_somebody_else(self):
+        ask, there = "**Which colour**\n- Red\n- Blue", "[@Kim](mention://member/m-kim) "
+        above = comment(T - MIN, "Please start.", "member", by="m-kim")
+        self.assertIsNone(self.kind(issue(comments=[comment(T, there + ask, card="open")])))
+        self.assertIsNone(self.kind(issue(comments=[above, comment(T, ask, card="open", parent=above["id"])])))
+        self.assertIsNone(self.kind(issue(creator="m-kim", comments=[comment(T, ask, card="open")])))
+        self.assertIsNone(self.kind(issue(assignee=dict(type="member", id="m-kim"), comments=[comment(T, ask, card="open")])))
+        self.assertEqual(self.kind(issue(creator="m-kim", comments=[comment(T, there + "[@Robin](mention://member/%s) " % ME["id"] + ask, card="open")])), "ask")
+        above["by"] = ME["id"]
+        self.assertEqual(self.kind(issue(creator="m-kim", comments=[above, comment(T, ask, card="open", parent=above["id"])])), "ask")
+
+    def test_decision_passed_on_by_the_lead(self):
+        move = lambda at, to: dict(at=at, by="a-1", name="Worker", to=to)
+        ask, says = comment(T, "[WAIT-HUMAN] Which colour?"), comment(T + HOUR, "Robin wants red.", by="a-lead")
+        held = dict(status="blocked", moves=[move(T, "blocked")], lead="a-lead")
+        on = dict(status="in_progress", since=T + HOUR + 5, moves=[move(T, "blocked"), move(T + HOUR + 5, "in_progress")], lead="a-lead")
+        late = T + 3 * HOUR
+        self.assertIsNone(self.kind(issue(comments=[ask, says], **on), late))
+        self.assertEqual(self.kind(issue(comments=[ask, says], **held), late), "ask")               # it may only ask how it goes
+        self.assertEqual(self.kind(issue(comments=[ask], **on), late), "ask")
+        self.assertEqual(self.kind(issue(comments=[ask, says], **on | dict(lead="")), late), "ask")
+        self.assertEqual(self.kind(issue(comments=[ask, says], **on | dict(moves=[move(T + 5, "in_progress")])), late), "ask")
+        self.assertEqual(self.kind(issue(comments=[dict(ask, by="a-lead"), says], **on), late), "ask")          # the lead's own question
+        again = comment(T + 2 * HOUR, "[WAIT-HUMAN] And which size?")
+        found = rules.judge(issue(comments=[ask, says, again], **on), late, ME)
+        self.assertEqual((found["source"], found["comment"]), (again["id"], again["id"]))
+
     def test_hand_off_to_a_person(self):
         said = comment(T, "Over to you.")
         self.assertEqual(self.kind(issue(comments=[said], handoffs=[handoff(T, "human", to=ME["id"], comment=said["id"])])), "ask")
@@ -651,10 +699,47 @@ class Chats(Case):
                            ("LAB-10 停住了", False)):
             self.assertEqual(links.halted(said, "LAB-1"), told, said)
 
+    def test_what_an_agent_did_is_told_apart_with_the_mark_in_front(self):
+        item = dict(code="LAB-1", title="Shop", url="")
+        for done in (True, False):
+            said = text.handled([("work", item, "It is live.", done)])
+            self.assertTrue(text.reported(said) and text.reported(text.news(said)))
+        self.assertFalse(text.reported(text.news("LAB-1 停住了")))
+
     def test_words_from_later_do_not_count(self):
         one = card("nothing", comments=[dict(at=T + HOUR, text="Opened LAB-1")])
         self.assertFalse(links.names(one, "LAB-1", T))
         self.assertTrue(links.names(one, "LAB-1", T + HOUR))
+
+    def test_a_card_for_an_agent(self):
+        """It belongs to its chat, so an issue that is opened in it does too. That it names an issue means neither that the chat was told nor who ordered it."""
+        for status, hand, told in (("running", False, True), ("running", True, False)):
+            one = card(status=status, hand=hand, events=[event(T + HOUR, "blocked", reason="Which colour?")])
+            self.assertEqual(bool(links.spoken([one], "LAB-1", T, T + 2 * HOUR, T + HOUR + 60)), told)
+            self.assertEqual(links.speaking([one], "LAB-1", T + HOUR + 60), told)
+            self.assertEqual(links.pending([one], "LAB-1", T + HOUR + 60), told)
+            self.assertEqual(links.opener(issue(), [one], T + HOUR), (CHAT, "opened"))
+            self.assertEqual(links.opener(issue(created=T + HOUR), [one], T + 2 * HOUR), (CHAT, "only") if told else (None, "none"))
+
+    def test_the_answer_of_the_user_is_not_what_the_agent_said(self):
+        said = [dict(at=T + n, text=words) for n, words in enumerate(("Blue is cheaper.", text.ANSWERED + "A」", "BLOCKED: Today?"))]
+        one = card(status="blocked", comments=said, events=[event(T + 10, "blocked", reason="Today?")])
+        self.assertEqual(rules.card_says(one, rules.judge_card(one, T + HOUR)), "Today?\n\nBlue is cheaper.")
+        self.assertEqual(rules.last_words(card(comments=said[:2])), "Blue is cheaper.")
+        self.assertEqual(rules.card_says(dict(one, comments=said[1:]), rules.judge_card(one, T + HOUR)), "Today?")
+
+    def test_a_card_that_asks_again(self):
+        def asks(*events):
+            rows = [event(T + n, what, **({} if kind is False else dict(reason=f"q{n}"))) for n, (what, kind) in enumerate(events)]
+            for row, (_, kind) in zip(rows, events):
+                row["data"].update({} if kind is False else dict(kind=kind))
+            return rules.asked_again(card(events=rows))
+        go, first, plain = ("unblocked", False), ("blocked", "needs_input"), ("blocked", None)
+        for events in ([], [first], [plain], [first, go], [first, plain], [("blocked", "transient"), go, first]):      # one of them, named more closely, or no question before
+            self.assertIsNone(asks(*events), events)
+        for events in ([first, go, plain], [plain, go, first], [plain, go, plain], [first, go, ("blocked", "capability")], [first, go, ("block_loop_detected", "needs_input")]):
+            self.assertEqual(asks(*events), "q2", events)
+        self.assertEqual(asks(first, go, plain, ("claimed", False)), "q2")
 
 
 class Waits(Case):
