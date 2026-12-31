@@ -918,6 +918,18 @@ class TellingTest(Case):
                 self.assertEqual(w.said() + w.said(OTHER), [f"Focus · 看板卡 {c['id']} 做完了：{c['title']}\n\n{said}" for c, said in zip(cards, ("LAB-1 is done.", "I will check LAB-1 again."))])
                 self.calm(w)
 
+    def test_the_first_of_two_cards_is_done(self):
+        """Both stay in the chat, and only the end of the last one has the mark. Who ordered them is what the worker has noted."""
+        cards = [self.w.hermes.put("default", f"Step {n}", "", "running") for n in (1, 2)]
+        for card in cards:
+            self.w.subscribe(card, CHAT)
+        self.w.run(2)
+        for card in cards:
+            self.w.hermes("kanban", "complete", card["id"], "--summary=ready")
+            self.w.run(10)
+        self.assertEqual(self.w.said(), ["I looked at the card.", f"Focus · 看板卡 {cards[1]['id']} 做完了：Step 2\n\nI looked at the card."])
+        self.calm()
+
     def test_a_batch_with_one_that_cannot_be_read(self):
         """Hermes starts anew. The only open one of the batch is in the lists, but not its history."""
         rows = [self.w.order(f"LAB-{n}", title=f"Check page {n}") for n in range(1, 6)]
@@ -1728,8 +1740,8 @@ class OutageTest(Case):
         self.w.subscribe(card, CHAT)
         self.w.hermes.event(card, "scheduled", scheduled_until=self.w.now + 5 * HOUR, reason="Shop opens")
         self.w.run(8)
-        (_, said), = self.w.heard()
-        self.assertIn("時間到會自己繼續", said)
+        self.assertTrue(any("時間到會自己繼續" in title for title in self.w.hermes.shown()))
+        self.assertEqual(self.w.said(), [])
         self.calm()
 
     def test_down_from_the_start(self):
@@ -1849,7 +1861,7 @@ class OutageTest(Case):
         self.assertEqual(("And which size?" in said, "Which colour?" in said, len(self.w.said(CHAT))), (True, False, 1))
 
     def test_a_parked_card_in_a_profile_that_cannot_be_asked(self):
-        """The same for a card, also on a Mac without Multica and while Multica is away."""
+        """It is only listed, also on a Mac without Multica and while Multica is away, and nothing comes later on."""
         for multica in ("there", "never used", "away"):
             with self.subTest(multica), self.world() as w:
                 w.multica.ready = lambda: multica != "never used"
@@ -1863,7 +1875,7 @@ class OutageTest(Case):
                 self.assertEqual((len(w.hermes.shown()), w.said(LAB)), (2 if multica == "away" else 1, []))      # one says that the list may be old
                 w.hermes.broken = []
                 w.run(20)
-                self.assertEqual(len(w.said(LAB)), 1)
+                self.assertEqual(w.said(LAB), [])
 
     def test_a_wake_that_was_lost_right_before_the_profile_could_not_be_asked(self):
         """Nobody can tell whether the chat hears us, so nothing is given up. The same for a message that could not be sent yet."""
@@ -2574,7 +2586,7 @@ class WhatIsAskedTest(Case):
         self.calm()
 
     def test_a_wait_that_is_repeated(self):
-        """Told once. The card always has the time that counts now."""
+        """Never told. The card always has the time that counts now."""
         one = self.w.order()
         self.w.run(2)
         self.w.rest(one)
@@ -2587,7 +2599,7 @@ class WhatIsAskedTest(Case):
         self.w.run(30)
         then, = [c["body"] for c in self.w.hermes.ours() if c["status"] != "archived"]
         self.assertIn(text.clock(one["wakeups"][0]["next"], self.w.now), then)
-        self.assertEqual(len(self.w.said()), 1)
+        self.assertEqual(self.w.said(), [])
         self.calm()
 
 
@@ -3154,6 +3166,80 @@ class SilentTest(Case):
         self.calm()
 
 
+    def review(self, words="Everything is done: https://demo.example.com/page", w=None, **more):
+        """An order whose agent has handed it in, without asking anybody."""
+        w = w or self.w
+        one = w.multica.rows["i-LAB-1"] = issue("LAB-1", url="https://m.example/LAB-1", **dict(home=LAB, lead=LEAD, since=w.now, created=w.now, runs=[run(w.now)]) | more)
+        w.run(2)
+        w.ask(one, words)
+        one.update(status="in_review", since=w.now)
+        return one
+
+    def test_an_order_in_review(self):
+        """The last word is an agent's: something to look at after five minutes, told once. The reply goes under that comment."""
+        one = self.review()
+        self.w.run(4)
+        self.assertEqual(self.w.said(LAB), [])
+        self.w.run(3)
+        said, = self.w.said(LAB)
+        for words in (text.NEWS + "**LAB-1 做好了，等你看", "> Everything is done", f"#comment-{one['comments'][0]['id']})", "沒問題就回「可以」"):
+            self.assertIn(words, said)
+        self.w.run(200)
+        self.assertEqual(len(self.w.said(LAB)), 1)
+        self.assertIn("已照你的話寫回 LAB-1：「可以」", self.w.type("可以", LAB))
+        self.assertEqual((self.w.ours(), one["comments"][-1]["parent"]), (["可以"], one["comments"][0]["id"]))
+        self.w.run(100)                                                         # an agent has begun, and nothing comes back
+        self.assertEqual((len(self.w.said(LAB)), self.w.hermes.shown()), (2, {}))
+        self.calm()
+
+    def test_an_order_in_review_that_moves_once_more(self):
+        """An agent works on after it was told. The same words again are no news, other words are."""
+        for words, times in (("Everything is done: https://demo.example.com/page", 1), ("Now with the size: https://demo.example.com/page2", 2)):
+            with self.subTest(words), self.world() as w:
+                one = self.review(w=w)
+                w.run(8)
+                one["runs"].append(run(w.now))
+                w.run(10)
+                w.ask(one, words)
+                w.run(4)
+                self.assertEqual(len(w.said(LAB)), 1)
+                w.run(30)
+                self.assertEqual(len(w.said(LAB)), times)
+                self.calm(w)
+
+    def test_an_order_in_review_while_something_moves_below_it(self):
+        one = self.review()
+        below = self.w.multica.rows["i-LAB-2"] = issue("LAB-2", parent=one["id"], since=self.w.now, created=self.w.now, runs=[run(self.w.now)])
+        self.w.run(60)
+        self.assertEqual(self.w.said(LAB), [])
+        self.w.rest(below)
+        self.w.run(4)
+        self.assertEqual(self.w.said(LAB), [])
+        self.w.run(3)
+        self.assertEqual(["LAB-1 做好了，等你看" in s for s in self.w.said(LAB)], [True])
+        self.calm()
+
+    def test_an_order_in_review_that_the_user_takes_off_the_board(self):
+        self.review()
+        self.w.run(10)
+        mine, = [c for c in self.w.hermes.ours() if c["status"] == "blocked"]
+        self.w.hermes("kanban", "--board", BOARD, "archive", mine["id"])
+        self.w.run(200)
+        self.assertEqual((len(self.w.said(LAB)), self.w.hermes.shown()), (1, {}))
+        self.calm()
+
+    def test_an_order_in_review_after_the_word_of_the_user(self):
+        """Then nobody has handed anything in. It has stopped, after two hours."""
+        one = self.review()
+        one["comments"].append(comment(self.w.now, "Please check the size as well", "member"))
+        self.w.run(110)
+        self.assertEqual(self.w.said(LAB), [])
+        self.w.run(30)
+        said, = self.w.said(LAB)
+        self.assertIn("LAB-1 停住了", said)
+        self.calm()
+
+
 class StewardTest(Case):
     """Matters of a listed profile go to its agent first, on a card of its own."""
 
@@ -3224,7 +3310,7 @@ class StewardTest(Case):
         for what, title, words in ((lambda w, one: w.ask(one, "[WAIT-HUMAN] Please look https://demo.example.com/page"), "做好了，等你看", "demo.example.com"),
                                    (lambda w, one: w.close(one), "做完了", "打開工單"), (failed, "停住了", "代理的額度用完了"), (halted, "停住了", "代理的額度用完了")):
             with self.subTest(title), self.world() as w:
-                w.settings["stewards"] = "default"
+                w.settings["stewards"] = "default" + (":quiet" if title == "做完了" else "")       # else the end is told directly
                 one = w.order()
                 w.run(2)
                 what(w, one)
@@ -3414,9 +3500,156 @@ class StewardTest(Case):
         self.w.close(one)
         self.end(card, "done", "completed", summary="LAB-1 is all right.")
         self.w.run(10)
-        self.assertEqual(len(self.w.said()), 1)
-        self.assertIn("LAB-1 做完了", self.given()[-1]["body"])
+        first, second = self.w.said()
+        self.assertIn("處理好了 LAB-1", first)
+        self.assertIn("**LAB-1 做完了", second)
+        self.assertEqual(len(self.given()), 1)
         self.calm()
+
+    def test_finished_work_is_told_directly(self):
+        """The end is what the user waits for. No card for the agent, and one message."""
+        self.w.settings["stewards"] = "default"
+        one = self.w.order()
+        self.w.run(2)
+        self.w.close(one)
+        self.w.run(60)
+        said, = self.w.said()
+        self.assertTrue(said.startswith("Focus · **LAB-1 做完了") and said.endswith(text.DONE), said)
+        self.assertEqual(self.given(), [])
+        self.calm()
+
+    def test_the_end_of_an_issue_waits_for_the_card_about_it(self):
+        self.w.settings["stewards"] = "default"
+        one, card = self.asked()
+        self.begin(card)
+        self.w.close(one)
+        self.w.run(15)
+        self.assertEqual(self.w.said(), [])
+        self.end(card, "done", "completed", summary="Blue.")
+        self.w.run(10)
+        self.assertCountEqual([[words in s for words in ("**LAB-1 做完了", "處理好了 LAB-1")] for s in self.w.said()], [[True, False], [False, True]])
+        self.calm()
+
+    def looked(self, w, how="", words="[WAIT-HUMAN] Please look https://demo.example.com/page", kind="look"):
+        """Something to look at, or work that failed, with the card of the agent, which is at work on it."""
+        self.w = w
+        w.settings["stewards"] = "default" + how
+        one = w.order()
+        w.run(2)
+        if kind == "look":
+            w.ask(one, words)
+            one.update(status="in_review", since=w.now)
+        else:
+            w.rest(one, "failed", reason="runtime_timeout")
+        w.run(8)
+        card, = self.given(w)
+        self.begin(card)
+        w.run(2)
+        return one, card
+
+    def test_the_agent_closes_the_issue(self):
+        """It uses the sign-in of the user, so the end of the issue is no news of its own. One message, with what the agent wrote."""
+        for how, kind in itertools.product(("", ":quiet"), ("look", "stopped")):
+            with self.subTest(how, kind=kind), self.world() as w:
+                one, card = self.looked(w, how, kind=kind)
+                self.answer(one, "All checked.")
+                w.close(one, mover="member")
+                self.end(card, "done", "completed", summary="The page is ready.")
+                w.run(180)
+                if how:
+                    self.assertEqual(w.said(), [])
+                else:
+                    said, = w.said()
+                    self.assertIn("default 處理好了 LAB-1", said)
+                    self.assertTrue(said.endswith("\n\n" + text.DONE) and said.count(text.DONE) == 1, said)
+                self.assertEqual((len(self.given(w)), w.hermes.shown() or {}), (1, {}))
+                self.calm(w)
+
+    def test_the_agent_sends_the_work_back(self):
+        """Nobody is told. When the work is handed in again, the agent gets it again. A part of the time the worker has seen it before the card ended."""
+        for kind, seen in itertools.product(("look", "stopped"), (False, True)):
+            with self.subTest(kind, seen=seen), self.world() as w:
+                one, card = self.looked(w, kind=kind)
+                self.answer(one, "The size is missing.")
+                one.update(status="in_progress", since=w.now, mover="member")
+                if seen:
+                    w.run(2)
+                self.end(card, "done", "completed", summary="Sent back.")
+                w.run(3)
+                one["runs"].append(run(w.now))
+                w.run(60)
+                self.assertEqual((w.said(), len(self.given(w)), w.hermes.shown() or {}), ([], 1, {}))
+                w.ask(one, "[WAIT-HUMAN] Now with the size: https://demo.example.com/page2")
+                one.update(status="in_review", since=w.now, mover="agent")
+                w.run(8)
+                self.assertEqual((w.said(), len(self.given(w))), ([], 2))
+                self.calm(w)
+
+    def test_the_agent_sends_the_work_back_while_multica_cannot_be_read(self):
+        one, card = self.looked(self.w)
+        self.answer(one, "The size is missing.")
+        one.update(status="in_progress", since=self.w.now, mover="member")
+        self.w.run(2)
+        self.w.multica.down = True
+        self.end(card, "done", "completed", summary="Sent back.")
+        self.w.run(10)
+        with self.w.focus.ledger() as led:
+            self.assertEqual([r["state"] for r in led.rows("SELECT * FROM hands")], ["open"])
+        self.w.multica.down = None
+        self.w.run(20)
+        self.assertEqual(self.w.said(), [])
+        with self.w.focus.ledger() as led:
+            self.assertEqual([r["state"] for r in led.rows("SELECT * FROM hands")], ["done"])
+        self.calm()
+
+    def test_the_agent_sends_the_work_back_with_the_answer_of_the_user(self):
+        """Who has decided something hears what became of it."""
+        one, card = self.looked(self.w)
+        self.stop(card, "Blue or red?")
+        self.w.run(8)
+        self.w.type("可以")
+        self.assertEqual(card["status"], "ready")
+        self.begin(card)
+        self.w.run(2)
+        self.answer(one, "Make it blue.")
+        one.update(status="in_progress", since=self.w.now, mover="member")
+        self.end(card, "done", "completed", summary="It will be blue.")
+        self.w.run(30)
+        self.assertEqual([s.count("處理好了 LAB-1") for s in self.w.said()], [0, 0, 1])
+        self.calm()
+
+    def test_the_agent_only_writes_a_summary(self):
+        """Something to look at comes back to the user. Work that stands still as before is at least reported."""
+        for kind in ("look", "stopped"):
+            with self.subTest(kind), self.world() as w:
+                _, card = self.looked(w, kind=kind)
+                self.end(card, "done", "completed", summary="Looks good.")
+                w.run(120)
+                said, = w.said()
+                for words in ("> Looks good.", *(["**LAB-1 做好了，等你看", text.LOOKED, "demo.example.com/page"] if kind == "look" else ["處理好了 LAB-1"])):
+                    self.assertIn(words, said)
+                self.calm(w)
+
+    def test_an_order_in_review(self):
+        """Nobody is asked outright on it. The agent gets it first, and settles it or sends it back."""
+        for closes in (True, False):
+            with self.subTest(closes=closes), self.world() as w:
+                self.w = w
+                w.settings["stewards"] = "default"
+                one = w.multica.rows["i-LAB-1"] = issue("LAB-1", url="https://m.example/LAB-1", home=CHAT, lead=LEAD, since=w.now, created=w.now, runs=[run(w.now)])
+                w.run(2)
+                w.ask(one, "Everything is done.")
+                one.update(status="in_review", since=w.now)
+                w.run(8)
+                card, = self.given(w)
+                self.assertIn("> Everything is done.", card["body"])
+                self.begin(card)
+                self.answer(one, "Checked." if closes else "The size is missing.")
+                one.update(status="done" if closes else "in_progress", since=w.now, mover="member")
+                self.end(card, "done", "completed", summary="Checked.")
+                w.run(100)
+                self.assertEqual((["處理好了 LAB-1" in s for s in w.said()], len(self.given(w))), ([True] if closes else [], 1))
+                self.calm(w)
 
     def test_two_finished_cards_are_one_message(self):
         self.w.settings["stewards"] = "default"

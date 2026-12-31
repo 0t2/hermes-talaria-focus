@@ -202,7 +202,7 @@ class Worker(threading.Thread):
         work.follow(ref, record, found, now)
         for item in self.led.open_items(ref) if found else ():
             words = self.words(record, item)
-            if (item["state"] in ("new", "listed") or item["kind"] == "parked") and item["body"] != words:
+            if item["state"] in ("new", "listed") and item["body"] != words:
                 self.mark(item, body=words)
 
     def mark(self, item, **changes):
@@ -313,14 +313,14 @@ class Worker(threading.Thread):
     # Agents that get a matter before the user does
 
     def first(self, item, chat, now):
-        """Who gets what is to be said: the user ("say") or first the agent of this profile ("hand"). It waits while the agent has a card about the same issue,
-        and a planned wait is only listed."""
-        if chat["profile"] not in self.focus.stewards():
+        """Who gets what is to be said: the user ("say") or first the agent of this profile ("hand"). It waits while the agent has a card about the same issue."""
+        reports = self.focus.stewards().get(chat["profile"])
+        if reports is None:
             return "say"
-        if item["kind"] == "parked":
-            return "list"
         if self.led.one("SELECT card FROM hands WHERE ref=? AND state='open'", item["ref"]):
             return "wait"
+        if reports and item["kind"] == "done":                              # the end is what the user wants to hear, and nothing is left to settle
+            return "say"
         often = self.led.one("SELECT COUNT(*) AS n FROM hands WHERE ref=? AND at>?", item["ref"], now - engine.DAY)["n"]
         return "say" if item["detail"].get("back") or often >= HANDS else "hand"
 
@@ -361,18 +361,21 @@ class Worker(threading.Thread):
             or idle and self.waited(row, card, now) > BEGIN or stopped and (not asks or asks.get("needs") not in ("", "needs_input"))
         if again and state not in ("done", "archived"):
             self.boards.drop(one, board=board.HAND)                         # at once, also when nobody can be told yet
-        item = led.one("SELECT * FROM items WHERE key=?", row["item"])
-        if item["state"] == "handed" and (state == "done" or failed):
+        item, resumed = led.one("SELECT * FROM items WHERE key=?", row["item"]), False
+        returned = state == "done" and item["kind"] in ("look", "stopped")
+        if returned or item["state"] == "handed" and (state == "done" or failed):
             if not self.reachable:
                 return
-            self.renew(item, now)                                           # the agent may have moved the issue since this pass has read it
+            issue = self.renew(item, now)                                   # the agent may have moved the issue since this pass has read it
             item = led.one("SELECT * FROM items WHERE key=?", row["item"])
+            # Sent back to work, it is no news. Work that still stands still was not sent anywhere.
+            resumed = returned and item["state"] != "handed" and bool(issue) and issue["status"] not in rules.CLOSED + rules.HELD
         held, end, more, then, words = item["state"] == "handed", "", {}, {}, ""
         if stopped and not failed and led.one("SELECT key FROM items WHERE key=? AND state='closed' AND why='taken off the board'", f"ask:{one}:{asks['source']}"):
             end = "over"                                                    # the user is through with it
             then = dict(state="closed", was="handed", closed=now, why="taken off the board", shown=row["shown"])
         elif state == "done":
-            end, more = "report" if self.tells(one, card) else "done", dict(said=rules.outcome(card))
+            end, more = "report" if self.tells(one, card, resumed) else "done", dict(said=rules.outcome(card))
             if item["kind"] not in engine.WAITING:
                 then = dict(state="closed", was="handed", closed=now, why="steward")
             elif self.work().unseen(dict(item, shown=row["shown"])):        # the card was not about what is asked by now
@@ -416,12 +419,13 @@ class Worker(threading.Thread):
             return 0
         return now - max(row["at"], self.boot, *(e["at"] for e in card["events"] if e["kind"] in rules.MOVED), *(r["ended"] or 0 for c in others for r in c["runs"]))
 
-    def tells(self, one, card):
-        """The chat hears of this finished card: its profile reports, or the user has answered a question on it. What ended while Focus was off is not reported."""
+    def tells(self, one, card, resumed):
+        """The chat hears of this finished card: its profile reports and the work was not only `resumed`, or the user has answered a question on it.
+        What ended while Focus was off is not reported."""
         ended = max((e["at"] for e in card["events"] if e["kind"] == "completed"), default=card["events"][-1]["at"])
         asked = any(e["kind"] == "unblocked" for e in card["events"]) or self.led.one(
             "SELECT a.item FROM answers a JOIN items i ON i.key=a.item WHERE i.ref=? AND a.comment IS NOT NULL", one)
-        return ended >= self.led.get("since", 0) and bool(asked or self.focus.stewards().get(self.boards.route(one)["profile"], True))
+        return ended >= self.led.get("since", 0) and bool(asked or not resumed and self.focus.stewards().get(self.boards.route(one)["profile"], True))
 
     def reports(self):
         """What agents have finished, or have broken off, told in the chats that ordered the work. Until a chat is quiet it is collected."""

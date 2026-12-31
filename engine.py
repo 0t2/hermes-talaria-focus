@@ -148,8 +148,10 @@ class Engine:
                 return "drop", chat, how
             if spoke:
                 return "told", chat, how
-        elif item["kind"] != "stopped" and chat and (item["kind"] == "look" and spoke or links.key(chat) in spoke):
+        elif item["kind"] in WAITING and chat and (item["kind"] == "look" and spoke or links.key(chat) in spoke):
             return "told", chat, how
+        elif item["kind"] == "parked":
+            return "list", chat, how                            # it goes on by itself, so nobody is called for it
         if item["since"] < self.ledger.get("since", 0):
             return "drop" if item["kind"] == "done" else "list", chat, how
         if item["kind"] == "stopped" and item["detail"]["cause"] in rules.LIMITS and self.restart:
@@ -158,26 +160,13 @@ class Engine:
                 return "restart", chat, how
         if item["kind"] == "stopped" and links.key(chat) in spoke:
             return "told", chat, how
-        return self.speak(item, chat, now), chat, how
+        return "say" if chat else "list", chat, how
 
     def decide_card(self, item, card, open_codes, now):
-        """A parked card is news unless it only follows an issue, which is reported by itself."""
+        """A parked card is only listed, and not even that when it follows an issue, which is listed by itself."""
         if card.get("hand"):                                    # here an agent asks the user, and Hermes does not say it
             asks = item["kind"] == "ask" and item["since"] >= self.ledger.get("since", 0)
-            return self.speak(item, card["chat"], now) if asks else "list", card["chat"], "card"
+            return "say" if asks and card["chat"] else "list", card["chat"], "card"
         if item["detail"].get("native"):
             return "told" if card["chat"] else "list", card["chat"], "card"
-        if any(links.names(card, code, now) for code in open_codes):
-            return "drop", card["chat"], "card"
-        if item["since"] < self.ledger.get("since", 0):
-            return "list", card["chat"], "card"
-        return self.speak(item, card["chat"], now), card["chat"], "card"
-
-    def speak(self, item, chat, now):
-        if not chat:
-            return "list"
-        # A wait is announced once, not at every timer.
-        if item["kind"] == "parked" and self.ledger.one("SELECT key FROM items WHERE ref=? AND kind='parked' AND key<>? AND state<>'new' AND IFNULL(why,'')<>'never said' AND since>?",
-                                                       item["ref"], item["key"], now - DAY):
-            return "list"
-        return "say"
+        return "drop" if any(links.names(card, code, now) for code in open_codes) else "list", card["chat"], "card"

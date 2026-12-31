@@ -68,6 +68,37 @@ class SilentTest(Case):
         self.assertIsNone(self.find(waits))
         self.assertTrue(self.find(waits, now=T + 25 * HOUR))
 
+    def test_handed_in(self):
+        """In review with an agent's word as the last one it is something to look at, since the last movement. Everything a question has is there."""
+        words = "Everything is done: https://demo.example.com/page"
+        first, last = comment(T + 5, words), comment(T + 90, words)
+        top = self.top(status="in_review", since=T + 70, comments=[comment(T, "Start", "member"), first, last])
+        found = self.find(top, now=T + 100)
+        self.assertEqual({k: found[k] for k in ("kind", "since", "wait", "source", "comment", "at", "preview", "asks")},
+                         dict(kind="look", since=T + 90, wait=T + 90 + rules.HOLD, source=first["id"], comment=last["id"], at=T + 5, preview="https://demo.example.com/page", asks=False))
+        judged = rules.judge(top | dict(comments=[first | dict(text="[WAIT-HUMAN] " + words)]), LATE, ME)
+        self.assertLessEqual(judged.keys(), found.keys())
+        self.assertEqual(self.find(top, issue("LAB-2", parent=top["id"], runs=[run(T, T + 300)]), now=T + 400)["since"], T + 300)
+        for more in (dict(home=None), dict(runs=[run(T)]), dict(wakeups=[wakeup(LATE)]), dict(blockers=["LAB-99"]), dict(status="in_progress"), dict(status="blocked")):
+            with self.subTest(more):
+                self.assertIsNone(self.find(top | more, now=T + HOUR))
+        for below in (dict(runs=[run(T)]), dict(status="blocked", comments=[comment(T, "[WAIT-HUMAN] A or B?")]), dict(assignee=dict(type="member", id="m-ben"))):
+            with self.subTest(below):
+                self.assertIsNone(self.find(top, issue("LAB-2", parent=top["id"], **below), now=T + HOUR))
+
+    def test_whose_word_is_the_last(self):
+        done, go = comment(T + 5, "Everything is done."), f"[@Ann](mention://agent/a-1) {rules.GO_ON}"
+        for later in ([], [comment(T + 6, go, "member")], [comment(T + 6, "/note for later", "member")], [comment(T + 6, "/note for later")], [comment(T + 6, "moved", "system")]):
+            with self.subTest(later):
+                found = self.find(self.top(status="in_review", comments=[done, *later]), now=T + HOUR)
+                self.assertEqual((found["kind"], found["comment"]), ("look", done["id"]))
+        card = comment(T + 6, "A or B?", card="closed")
+        for later in ([comment(T + 6, "Not yet", "member")], [card]):           # answered with a click
+            with self.subTest(later):
+                top = self.top(status="in_review", comments=[done, *later])
+                self.assertIsNone(self.find(top, now=T + HOUR))
+                self.assertEqual(self.find(top)["cause"], "silent")
+
     def test_told_once_in_the_chat_on_the_issue(self):
         top, self.cards = self.top(), []
         self.ledger.set("since", T)

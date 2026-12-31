@@ -1,5 +1,5 @@
 """The Hermes boards through their public doors: the kanban tools for reading, the `hermes kanban` command for the rest."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -14,6 +14,7 @@ BOARD, NAME = "talaria-focus", "Focus 等你處理"
 HAND, HAND_NAME = "talaria-focus-hand", "Focus 交給代理"        # the cards that agents work on. The first board is not for them
 OPEN = ("triage", "todo", "scheduled", "ready", "running", "review", "blocked")
 OWNER = "你"        # no profile has this name, so the dispatcher never works on these cards
+WORKING = ("running", "ready", "review", "todo")                # these go on without the user
 AGAIN = 600         # boards, subscriptions and finished cards are read again this often
 GONE = re.compile(r"not found|does not exist|is archived")         # how the kanban tools say that a card or a board is no longer there
 
@@ -111,6 +112,7 @@ class Boards:
     def everything(self, now):
         """The slower part: which boards there are, who ordered each card, and finished or archived cards nobody has read yet."""
         self.lists = [b["slug"] for b in rows(hermes("kanban", "boards", "list", "--json")) if not b.get("archived") and b["slug"] != BOARD]
+        self.ledger.set("boards", self.lists)                       # for the chat turns, which start no command
         faults = []
         for board in self.lists:
             with noted(faults):
@@ -169,6 +171,22 @@ class Boards:
                 self.remember(one, [chat])
                 return chat
         return row and row["chat"]
+
+    def others(self, card, chat, opened=None):
+        """This chat has another card at work. A turn waits for this, so it goes by the tools and by what the worker has noted, and gives up after two seconds.
+        `opened`: since when the chat has opened cards itself in this turn. The worker does not know those yet."""
+        until = time.monotonic() + 2
+        for slug in dict.fromkeys([card["board"], *(self.ledger.get("boards") or ())]):
+            with suppress(Refused, ValueError):                     # one that cannot be read, or is gone since
+                for status in () if ours(slug) else WORKING:
+                    if time.monotonic() > until:
+                        return False
+                    for row in self.ask("kanban_list", board=slug, status=status, limit=200)["tasks"]:
+                        known = self.ledger.one("SELECT chat FROM routes WHERE card=?", row["id"])
+                        mine = (known["chat"]["profile"], known["chat"]["chat_id"]) == (chat["profile"], chat["chat_id"]) if known else opened and row["created_at"] >= int(opened)
+                        if mine and row["id"] != card["id"]:
+                            return True
+        return False
 
     # Writing to the own board
 

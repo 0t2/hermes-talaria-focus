@@ -233,13 +233,29 @@ class ReadTest(Case):
         self.issue(3)
         _, calls = self.read()
         got = lambda m: [(m.issues[i]["lead"], m.issues[i]["creator"]) for i in ("i1", "i2", "i3")]
-        self.assertEqual(got(self.m), [("a2", "u2"), ("", ""), ("", "")])
+        self.assertEqual(got(self.m), [("a2", "u2"), ("", ""), ("", None)])                         # nobody said who opened the last one
         self.assertEqual(len([c for c in calls if c.startswith("project list")]), 1)
         self.state["fail"] = [{"on": "project list", "code": 1}]                                    # no reason to stop reading issues
         other = self.fresh()
         _, calls = self.read(m=other)
-        self.assertEqual(got(other), [("", "u2"), ("", ""), ("", "")])
+        self.assertEqual(got(other), [("", "u2"), ("", ""), ("", None)])
         self.assertEqual(len([c for c in calls if c.startswith("project list")]), 1)
+
+    def test_who_opened_it_is_known_in_every_record(self):
+        """In the lists, for an issue whose runs alone were read, and when one issue is read by itself. An answer that leaves it out changes nothing."""
+        one = self.issue(1, creator_type="agent", creator_id="a1")
+        self.run_row(one, "r1", "running", NOW - 60)
+        two = self.issue(2, creator_type="member", creator_id="u1")
+        got = lambda: [self.m.issues[i]["creator"] for i in ("i1", "i2")]
+        for at in (NOW, NOW + 60):
+            self.read(at)
+            self.assertEqual(got(), ["", "u1"])
+        for row in (one, two):
+            del row["creator_type"], row["creator_id"]
+        self.save()
+        for one in ("i1", "i2"):
+            self.m.reread(one, NOW + 90)
+        self.assertEqual(got(), ["", "u1"])
 
     def test_comment_is_read_twice(self):
         one, _ = self.issue(1), self.issue(2)

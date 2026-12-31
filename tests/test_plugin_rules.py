@@ -310,7 +310,7 @@ class Limits(Case):
 
     def test_a_wakeup_is_planned(self):
         self.quiet(T + HOUR + 5, stopped(wakeups=[wakeup(T + HOUR + 30 * MIN)]))
-        self.assertEqual(self.later(T + HOUR + 5, stopped(wakeups=[wakeup(T + 9 * HOUR)])), [("say", "parked", "LAB-1")])
+        self.assertEqual(self.later(T + HOUR + 5, stopped(wakeups=[wakeup(T + 9 * HOUR)])), [("list", "parked", "LAB-1")])
 
     def test_quota_and_failures_are_told(self):
         for code, reason, cause in (("LAB-1", "provider_quota_limit", "quota"), ("LAB-2", "timeout", "failed"), ("LAB-3", "runtime_offline", "offline")):
@@ -533,6 +533,18 @@ class Requests(Case):
         for text in ("必須等 Robin 決定。", "已請 Robin 確認。", "請你選一個。"):
             self.assertEqual(self.kind(issue(status="blocked", comments=[comment(T, text)])), "ask", text)
 
+    def test_words_in_passing_on_a_part_that_an_agent_handed_in(self):
+        """The agent above it weighs them. Whoever is asked outright is asked, and so is the user on an issue of their own."""
+        passing, part = "都驗過了。之後若要登入或換一批照片，先停在上一張工單請 Robin 授權。", dict(status="in_review", parent="i-LAB-9", creator="")
+        self.assertIsNone(self.kind(issue(comments=[comment(T, passing)], **part)))
+        for more in (dict(creator="m-robin"), dict(creator="m-kim"), dict(creator=None), dict(parent=""), dict(status="blocked")):
+            with self.subTest(more):
+                self.assertIsNotNone(self.kind(issue(comments=[comment(T, passing)], **part | more)))
+        self.assertIsNotNone(self.kind({k: v for k, v in issue(comments=[comment(T, passing)], **part).items() if k != "creator"}))
+        for plain in ("[WAIT-HUMAN] 哪個顏色？", "請 Robin 授權。", "[@Robin](mention://member/m-robin) 哪個顏色？"):
+            with self.subTest(plain):
+                self.assertIsNotNone(self.kind(issue(comments=[comment(T, plain)], **part)))
+
     def test_marker_further_down(self):
         text = "三頁都做好了。\n\n**[WAIT-HUMAN]** 標題要哪一個？"
         self.assertEqual(self.kind(issue(status="blocked", comments=[comment(T, text)])), "ask")
@@ -753,7 +765,7 @@ class Waits(Case):
         self.see(T + 2 * HOUR, *every)
         self.assertCountEqual(self.act(T + 2 * HOUR, *every), [("list", "ask", "LAB-1"), ("list", "stopped", "LAB-2"), ("drop", "done", "LAB-3")])
 
-    def test_long_wait_is_said_once(self):
+    def test_a_long_wait_is_never_said(self):
         got = []
         for n in range(3):
             at = T + 3 * n * HOUR
@@ -761,7 +773,12 @@ class Waits(Case):
             self.see(at, one)
             one = issue(runs=[run(at, at + MIN)], wakeups=[wakeup(at + 3 * HOUR)])
             got += self.later(at + MIN, one)
-        self.assertEqual([what for what, *_ in got], ["say", "list", "list"])
+        self.assertEqual([what for what, *_ in got], ["list", "list", "list"])
+
+    def test_a_long_wait_that_hermes_named_is_never_said(self):
+        """The report of a card has named the issue in the same chat meanwhile."""
+        self.cards = [card(), card(chat=CHAT, events=[event(T + MIN, "completed", summary="LAB-1")])]
+        self.assertEqual(self.later(T + MIN, issue(runs=[run(T, T + MIN)], wakeups=[wakeup(T + 5 * HOUR)])), [("list", "parked", "LAB-1")])
 
     def test_wait_that_is_not_worth_a_notice(self):
         for waits in ([wakeup(T + 50 * MIN)], [wakeup(None, "event")], [wakeup(None, "event"), wakeup(T + 5 * HOUR)]):
@@ -773,7 +790,7 @@ class Waits(Case):
         self.assertEqual((found["kind"], found["until"], found["cause"]), ("parked", T + 5 * HOUR, "Shop opens"))
         self.engine.follow(one["id"], one, found, T + MIN)
         item = self.engine.due(T + rules.HOLD)[0]
-        self.assertEqual(self.engine.decide_card(item, one, ["LAB-1"], T + rules.HOLD), ("say", CHAT, "card"))
+        self.assertEqual(self.engine.decide_card(item, one, ["LAB-1"], T + rules.HOLD), ("list", CHAT, "card"))
         one["body"] = "Follows LAB-1"
         self.assertEqual(self.engine.decide_card(item, one, ["LAB-1"], T + rules.HOLD)[0], "drop")
         self.assertIsNone(rules.judge_card(one, T + 6 * HOUR))

@@ -110,21 +110,24 @@ def anew(item):
     return max(item["detail"].get("again") or 0, item["detail"].get("back") or 0)
 
 
+def tells(said, item):
+    """This answer, in whatever words, tells the matter."""
+    if item["kind"] in ("done", "stopped"):
+        return (links.ended if item["kind"] == "done" else links.halted)(said, item["code"])
+    return links.tells(said, item)
+
+
 def told(chat, item, body, since):
     """An answer in this chat has told the matter since it was asked. A notice of ours tells only the very question that it shows.
     `body` is what we would say about it."""
     done, mark = item["kind"] == "done", f"#comment-{item['detail'].get('comment')})"
 
-    def tells(one):
+    def shows(one):
         if text.told_in(item, one):
             return done or (mark if mark in body else body) in one
-        if text.reported(one):
-            return False
-        if done or item["kind"] == "stopped":
-            return (links.ended if done else links.halted)(one, item["code"])
-        return links.tells(one, item)
+        return not text.reported(one) and tells(one, item)
     try:
-        return any(map(tells, chats.answers(chat, since)))
+        return any(map(shows, chats.answers(chat, since)))
     except Exception:
         log.warning("talaria-focus: chat not read", exc_info=True)              # better twice than never
         return False
@@ -264,7 +267,8 @@ class Turns:
                         led.save("items", key=item["key"], state="told", chat=wake["chat"], how="card", shown=text.seen(item["detail"]))
                     more = self.focus.saying(led, wake["chat"], left) if left else ""
                 self.own(wake["chat"], [more], left)
-            said = "\n\n".join(p for p in (text.lead(wake["card"], items, len(left) < len(items)), rest, more) if p) if rest or more else ""
+            front = "" if rest and not items and self.midway(wake, rest) else text.lead(wake["card"], items, len(left) < len(items))
+            said = "\n\n".join(p for p in (front, rest, more) if p) if rest or more else ""
             return said if said not in ("", response_text.strip()) else None
         except Exception:
             log.exception("talaria-focus: reply left as it was")
@@ -272,6 +276,20 @@ class Turns:
         finally:
             if not self.running.get(turn_id, dict(calls=1))["calls"]:           # codex app-server: Hermes tells no other end of such a turn
                 self.end(turn_id)
+
+    def midway(self, wake, rest):
+        """A card is done and the chat has another one at work. The report stays there, but nobody is called for it. When this cannot be found out, the user is called,
+        and also when it tells a matter that the user has to hear of, as the worker does not say that again."""
+        if wake["card"]["status"] != "done":
+            return False
+        try:
+            with self.focus.ledger() as led:
+                news = [i for i in led.open_items() if i["kind"] != "done" or i["state"] == "new" and not i["detail"].get("part")]
+                return (not any(tells(rest, i) for i in news)
+                        and self.focus.boards(led).others(wake["card"], wake["chat"], wake["at"] if wake.get("opened") else None))
+        except Exception:
+            log.warning("talaria-focus: other cards not read", exc_info=True)
+            return False
 
     def own(self, chat, parts, listed=()):
         """When it cannot be noted, a short reply to it is only checked once more."""
@@ -373,6 +391,8 @@ class Turns:
                 return {"action": "block", "message": text.MINE}
             if OWN.search(str(args.get("command") or args.get("code") or "")):
                 return {"action": "block", "message": text.MINE}
+            if tool_name == "kanban_create" and turn_id in self.wakes:
+                self.wakes[turn_id]["opened"] = True
             turn = self.open.get(turn_id) or {}
             for pair in () if turn.get("free") else turn.get("wrote") or ():      # free: the user has said something else since
                 if answers.writes(tool_name, args, pair):

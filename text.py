@@ -6,6 +6,7 @@ HEAD = dict(ask="在等你決定", look="做好了，等你看", done="做完了
 WHY = dict(round_limit="代理之間來回交接太多次，被 Multica 擋下", daily_limit="代理之間一天的交接次數用完，被 Multica 擋下",
            quota="代理的額度用完了", failed="最後一次執行失敗", offline="執行的機器沒有連線", gone="要接手的代理已經停用",
            silent="超過 2 小時沒有任何動靜，也沒有安排下一步", late="已經請代理接續，但過了 3 分鐘還沒開工", unsent="想請代理接續，但 Multica 沒有接受")
+DONE = "不用回覆。"              # behind what is over
 BELOW, WITHIN = "也在等你，寫在這則的最後。", "在等你，寫在這則裡。"
 ROOM = 1500
 SIGN = "Focus："                 # only the plugin starts a receipt like this, so nobody else can claim to have written something back
@@ -86,13 +87,15 @@ def section(item, now, body="", link="", why=""):
 
 
 def hint(item):
+    if item["kind"] == "done":
+        return DONE
     if item["kind"] == "stopped":
-        return f"回「繼續」我就再接一次，或直接寫要怎麼做。我會寫回 {name(item)}。"
+        return "回「繼續」我就再接一次，或直接寫要怎麼做。"
     if item["kind"] == "look":
-        return f"看完在這裡回一句就好，例如「可以」，或寫要改的地方。我會照原話寫回 {name(item)}。"
+        return "沒問題就回「可以」，要改就直接寫。"
     if item["detail"].get("twice"):
         return "這張卡第二次問你。你的回答我會留在卡上，但要請你到看板放行，它才會繼續。"
-    return f"在這裡回一句就好，我會照原話寫回 {name(item)}，工作就會繼續。"
+    return "直接在這裡回就好，工作會繼續。"
 
 
 def notice(parts):
@@ -100,12 +103,11 @@ def notice(parts):
     waiting = [i for i, _ in parts if i["kind"] in ("ask", "look", "stopped")]
     if len(parts) == 1:
         item, body = parts[0]
-        return "\n\n".join(p for p in (f"**{head(item)}**", body, hint(item) if waiting else "") if p)
+        return "\n\n".join(p for p in (f"**{head(item)}**", body, hint(item)) if p)
     lines = [f"**有 {len(parts)} 件事" + ("在等你**" if len(waiting) == len(parts) else "要告訴你**" + (f"，其中 {len(waiting)} 件在等你" if waiting else ""))]
     for n, (item, body) in enumerate(parts, 1):
         lines += [f"**{n}. {head(item)}**", body]
-    if waiting:
-        lines.append(f"回覆時請寫是哪一件，例如{example(waiting[0], [i for i, _ in parts])}。我會照原話寫回去。")
+    lines.append(f"回覆時請寫是哪一件，例如{example(waiting[0], [i for i, _ in parts])}。我會照原話寫回去。" if waiting else DONE)
     return "\n\n".join(p for p in lines if p)
 
 
@@ -152,7 +154,7 @@ def handled(parts):
         out += [] if done and said else ["它沒有寫結果。"] if done else ["這件事沒有做完，請打開工單看停在哪裡。" + ("它最後寫的是：" if said else "")]
         out += [quote(said)] if said else []
         out += [f"[打開工單]({item['url']})"] if item["url"] else []
-    return "\n\n".join(out)
+    return "\n\n".join(out + [DONE] * all(done for *_, done in parts))
 
 
 def passed(words, asked):
@@ -194,13 +196,17 @@ ANSWERED = "使用者在對話裡回答：「"          # how an answer stands o
 LEFT = "這件事先交給了代理，但代理沒接手，所以改來問你。"
 LOOKED = "這件事先交給了代理。它看過就結束了卡片，但工單上還沒有人回答，所以改來問你。"
 SECOND = "這件事先交給了代理，但代理沒接手完：它在同一張卡問了第二題，而一張卡只能問一次，所以改來問你。"
-HANDOVER = """這件事原本要問使用者，現在先交給你處理：
+HANDOVER = """這件事先交給你看。使用者只想在事情做完，或真的需要他的時候收到訊息：
 
-1. 先重讀工單，以工單現在的內容為準。
-2. 照你自己的規則就能決定的話，在工單上回答或處理完，再結束這張卡。摘要寫清楚結果，使用者可能會看到。工單上的問題還沒有人回答就結束的話，會改成去問使用者。
-3. 需要使用者決定的話，不要結束這張卡，用 needs_input 停下它，理由只寫一題，附上連結和你的建議。這一題會出現在使用者原本的對話，回答會寫在這張卡上。你接著做的時候，先把回答寫到工單上，再結束這張卡。
-4. 一張卡只能問一次。問第二次的話，卡片會收回，整件事改由使用者處理。
-5. 處理時開了新的工單，就把單號也寫進摘要。"""
+1. 先重讀工單，以工單現在的內容和狀態為準，再拿結果對照工單原本的要求。
+2. 結果沒問題，也沒有事情要使用者決定的話，在工單上寫一段簡短的結論，把工單設成 done，再結束這張卡。摘要是給使用者看的：先寫結論，用白話，不放內部編號和 hash，寫明哪些沒有測到，附上連結。
+3. 少了什麼或做錯了，就在工單上寫清楚缺什麼，指名要補的代理，把工單設回 in_progress，再結束這張卡。驗收還沒做完就先拿預覽來的，也一樣退回，請它驗收完再來。這些不會告訴使用者。
+4. 代理問的事不在第 5 點裡，而且照你自己的規則就能決定的話，在工單上回答它，讓它繼續，再結束這張卡。
+5. 這些一定要問使用者，不能替他決定或核准：合併到 main、上線、花錢、刪除資料、改變範圍，以及要他自己試用、登入或授權的事。不要替他寫「可以」，也不要替他放行。
+6. 要問使用者的話，不要結束這張卡，用 needs_input 停下它，理由只寫一題，寫明結論、你的建議和連結。回答會出現在這張卡上。你接著做的時候，先把回答寫到工單上，再結束這張卡。
+7. 只在卡片上寫摘要不夠。工單上什麼都沒寫的話，使用者會收到原本那件事。
+8. 一張卡只能問一題。問第二題的話，卡片會收回，整件事改由使用者處理。
+9. 處理時開了新的工單，就把單號也寫進摘要。"""
 BATCH = "這是同一批最後做完的一張，整批都結束了。"
 UNSIGNED = "Multica 恢復後，這張卡會自己拿掉。"
 SWITCH = "再打開 Focus 之後，這張卡會自己拿掉。"

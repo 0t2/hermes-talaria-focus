@@ -17,4 +17,4 @@ config_schema:
     type: string
     default: ""
     label: 先交給代理
-    description: 這些 profile 的事先開看板卡給它的代理，處理不了才在對話裡問你。填 profile 名稱，用逗號分開；名稱後面加 :quiet 就是處理完不回報，例如 work, ops:quiet，但你回答過的、沒做完的和還要你決定的仍然會告訴你。留白就是全部直接告訴你。以 default 的設定為準。
+    description: 這些 profile 的事先開看板卡給它的代理看過，要你決定的才在對話裡問你，做完的直接告訴你。填 profile 名稱，用逗號分開；名稱後面加 :quiet 就是代理處理完和工作做完都不回報，例如 work, ops:quiet，但你回答過的、沒做完的和還要你決定的仍然會告訴你。留白就是全部直接告訴你。以 default 的設定為準。

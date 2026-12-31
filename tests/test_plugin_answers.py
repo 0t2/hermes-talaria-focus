@@ -115,6 +115,10 @@ class Hermes:
         card = self.cards.get(args.get("task_id"))
         if name in self.broken:
             return json.dumps(dict(error="database is locked"))
+        if name == "kanban_list":
+            assert set(args) == {"board", "status", "limit"} and args["limit"] <= 200, args
+            rows = [c["task"] for c in self.cards.values() if (c["board"], c["task"]["status"]) == (args["board"], args["status"])]
+            return json.dumps(dict(tasks=[{k: t[k] for k in ("id", "title", "status", "created_at")} for t in rows], truncated=False))       # it names no session
         if not card or card["board"] != args.get("board"):
             return json.dumps(dict(error=f"task {args.get('task_id')} not found"))
         if name == "kanban_show":
@@ -537,7 +541,7 @@ class Quotation(Case):
         """They also stand in its hint, in its heading or in the middle of a line."""
         self.notice(self.question())
         self.judge.answer = verdict(0)
-        for quoted in ("工作", "排列", "就會繼續", "照原話寫回 LAB"):
+        for quoted in ("工作", "排列", "工作會繼續", "直接在這裡回就好"):
             with self.subTest(quoted):
                 self.assertLeftAlone(self.reply(f"> {quoted}\n\n好", last="會議室可以改成 B 棟。工作排程我也順了一下，要照這樣發出去嗎？"))
         self.assertSaid(self.reply("> 週報要用哪一\n\n好", last="早安。"), WRITTEN)
@@ -2886,7 +2890,7 @@ class Wording(unittest.TestCase):
     def test_one_matter(self):
         said = text.notice([(item(), text.section(item(), NOW, OPTIONS, "https://demo.example.com/LAB-1"))])
         self.assertTrue(said.startswith("**LAB-1 在等你決定：整理週報**"))
-        for part in ("> ① 依日期排列", "> ② 依專案分組", "[打開工單](https://demo.example.com/LAB-1)", "照原話寫回 LAB-1"):
+        for part in ("> ① 依日期排列", "> ② 依專案分組", "[打開工單](https://demo.example.com/LAB-1)", "\n\n直接在這裡回就好，工作會繼續。"):
             self.assertIn(part, said)
 
     def test_several_matters(self):
@@ -2896,10 +2900,24 @@ class Wording(unittest.TestCase):
         mixed = text.notice([(item("LAB-1", "done"), "a"), (item("LAB-2", "stopped", cause="failed"), "b")])
         self.assertIn("其中 1 件在等你", mixed)
         self.assertIn("「LAB-2 繼續」", mixed)
+        self.assertNotIn(text.DONE, said + mixed)
+
+    def test_what_to_reply(self):
+        for one, words in ((item(kind="look"), "沒問題就回「可以」，要改就直接寫。"), (item(), "直接在這裡回就好，工作會繼續。"),
+                           (item(kind="stopped", cause="failed"), "回「繼續」我就再接一次，或直接寫要怎麼做。"), (item("t_0a1b2c3d", twice=True), "這張卡第二次問你。")):
+            with self.subTest(words):
+                self.assertTrue(text.notice([(one, "a")]).split("\n\n")[-1].startswith(words))
+
+    def test_what_an_agent_did_asks_for_nothing(self):
+        """Said once behind everything. Work that broke off may need the user."""
+        one = dict(item(), url="")
+        self.assertEqual([text.handled([("lab", one, "好了", done) for done in ends]).count(text.DONE) for ends in ((True,), (True, True), (False,), (True, False))], [1, 1, 0, 0])
 
     def test_finished_work_asks_for_nothing(self):
         for parts in ([(item(kind="done"), "做好了")], [(item(kind="done"), "a"), (item("LAB-2", "done"), "b")]):
-            self.assertNotRegex(text.notice(parts), "回一句|回覆時|在等你")
+            said = text.notice(parts)
+            self.assertNotRegex(said, "直接在這裡|回覆時|在等你")
+            self.assertTrue(said.endswith("\n\n不用回覆。") and said.count("不用回覆") == 1, said)
 
     def test_marks_of_multica_are_taken_out(self):
         said = text.quote(f"[WAIT-HUMAN] [@Robin](mention://member/{ME['id']}) 請看：\n## 選項\n① 一")

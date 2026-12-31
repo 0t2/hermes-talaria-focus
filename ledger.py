@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS recent(id TEXT PRIMARY KEY, at REAL, detail TEXT);
 # answers.follows is the answer to the same matter that was being written when this one came.
 # meta own:<chat_id> lists what the plugin itself said in the chat's newest answer. meta numbers:<chat_id> is {number: item key} of the last
 # numbered list that it showed there.
+# meta boards lists the slugs of the boards that the worker reads.
 # recent.detail is a row of recent.py, one for each issue. meta pages is {page: [card, mark of the words on it]} of the data cards for the apps.
 OPEN = ("new", "told", "listed", "sent", "restarted", "handed")
 

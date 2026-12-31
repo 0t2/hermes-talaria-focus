@@ -255,7 +255,8 @@ class Multica:
                     status=self._status(row), since=seconds(row["updated_at"]), mover="", created=seconds(row["created_at"]),
                     assignee=dict(type=row["assignee_type"] or "", id=row["assignee_id"] or ""), parent=row["parent_issue_id"] or "",
                     blockers=held or ["?"] * bool(row["blocked_count"]),      # counted, but in a project we may not see
-                    creator=(row.get("creator_id") or "") if row.get("creator_type") == "member" else "",
+                    # Without a word about it nobody knows who opened it, and that must not pass for an agent.
+                    creator=(row.get("creator_id") or None) if row.get("creator_type") == "member" else "" if row.get("creator_type") else (self.issues.get(row["id"]) or {}).get("creator"),
                     lead=self.leads().get(row.get("project_id"), "") if row.get("project_id") else "",
                     children=[], home=home(row), leader=self.leaders().get(row["assignee_id"], "") if row["assignee_type"] == "squad" else "",
                     revision=row["revision"], moves=[], comments=[], handoffs=[], runs=[], wakeups=[])

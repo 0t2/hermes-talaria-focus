@@ -2,6 +2,7 @@ import sys; from pathlib import Path; sys.path.insert(0, str(Path(__file__).reso
 import tests
 import contextlib
 import copy
+import itertools
 import json
 import os
 import sqlite3
@@ -437,7 +438,7 @@ class NativeWake(Stage):
             got = self.woken(self.ask(form=form))
             self.assertEqual(got.calls, 0)
             self.assertTrue(got.said.startswith(f"Focus · **看板卡 {self.ONE} 在等你決定："), got.said)
-            for part in ("看板卡 " + self.ONE, "> 要寄給誰？", "> 名單有兩份：① 全部 ② 主管", "在這裡回一句"):
+            for part in ("看板卡 " + self.ONE, "> 要寄給誰？", "> 名單有兩份：① 全部 ② 主管", "直接在這裡回就好"):
                 self.assertIn(part, got.said)
 
     def test_and_the_answer(self):
@@ -546,6 +547,81 @@ class NativeWake(Stage):
         """It has seen the line above its earlier reports."""
         self.assertReported(self.woken(self.news(), model="Focus · 看板卡 t_0000beef 做完了：LAB-1 的準備工作\n\n做好了。"), "做好了。")
         self.assertReported(self.woken(self.news("t_0000bee2"), model="Focus · 做好了。"), "做好了。", one="t_0000bee2")
+
+    def other(self, one="t_0000feed", status="running", chat=CHAT, slug="main"):
+        """Another card. `chat`: the one that the worker has noted for it, if any."""
+        self.hermes.card(one, slug=slug, status=status)
+        with self.focus.ledger() as led:
+            led.db.execute("DELETE FROM routes")
+            if chat:
+                led.save("routes", card=one, chat=dict(chat, user_id=None))
+
+    def test_one_of_several_cards_is_done(self):
+        """The chat goes on with another one, so its report has no mark, also when the model writes one. The last card has it."""
+        for status in ("running", "ready", "todo", "review"):
+            with self.subTest(status):
+                self.other(status=status)
+                self.assertEqual(self.woken(self.news(), model="第一步做好了。").said, "第一步做好了。")
+                self.assertEqual(self.woken(self.news(), model="Focus · 看板卡 t_0000beef 做完了：LAB-1 的準備工作\n\n第一步做好了。").said, "第一步做好了。")
+        for status in ("done", "blocked", "scheduled", "triage"):
+            with self.subTest(status):
+                self.other(status=status)
+                self.assertReported(self.woken(self.news(), model="都做好了。"), "都做好了。")
+
+    def test_a_card_on_another_board(self):
+        self.other(slug="shop")
+        self.assertReported(self.woken(self.news(), model="第一步做好了。"), "第一步做好了。")     # nobody knows that board yet
+        for boards, there in ((["main", "gone", "shop"], True), (["main", board.HAND], False)):
+            with self.subTest(boards), self.focus.ledger() as led:
+                self.other(slug="shop" if there else board.HAND)
+                led.set("boards", boards)
+                self.assertEqual(self.woken(self.news(), model="第一步做好了。").said.count(text.NEWS), 0 if there else 1)
+
+    def test_other_cards_that_keep_the_line(self):
+        """One of another chat, one that nobody knows, and every case in which it cannot be found out."""
+        for chat in (OTHER, None):
+            with self.subTest(chat):
+                self.other(chat=chat)
+                self.assertReported(self.woken(self.news(), model="做好了。"), "做好了。")
+        self.other()
+        self.hermes.broken = {"kanban_list"}
+        self.assertReported(self.woken(self.news(), model="做好了。"), "做好了。")
+        self.hermes.broken = set()
+        with patch.object(board.Boards, "others", side_effect=RuntimeError("broken")), self.assertLogs("talaria-focus", "WARNING"):
+            self.assertReported(self.woken(self.news(), model="做好了。"), "做好了。")
+        with patch.object(board.time, "monotonic", itertools.count(step=3).__next__):            # the boards answer too slowly
+            self.assertReported(self.woken(self.news(), model="做好了。"), "做好了。")
+
+    def test_a_stopped_card_and_an_open_question_keep_the_line(self):
+        self.other()
+        self.assertReported(self.woken(self.news(kind="gave_up", status="blocked")), what="停住了：LAB-1 的準備工作")
+        self.question()
+        got = self.woken(self.news("t_0000bee2"), model="準備工作做好了。")
+        self.assertTrue(got.said.startswith("Focus · 看板卡 t_0000bee2 做完了：LAB-1 的準備工作。LAB-1 也在等你"), got.said)
+
+    def test_a_report_that_tells_what_the_user_waits_for(self):
+        """The worker does not say again what stands in it, so the user has to be called."""
+        self.other()
+        self.ctx.settings["stewards"] = "default"                               # the question is not added to the report then
+        self.question()
+        said = "準備好了，LAB-1 在問週報要用哪一種排法。"
+        self.assertReported(self.woken(self.news(), model=said), said)
+        self.assertEqual(self.woken(self.news(), model="準備好了。").said, "準備好了。")
+        for code, more, there in (("LAB-3", {}, 1), ("LAB-4", dict(parent="i-LAB-3"), 0)):       # a part of the work is no news
+            with self.subTest(code):
+                self.noticed(issue(code, status="done", since=NOW - 60, **more))
+                self.assertEqual(self.woken(self.news(names=code), model=f"{code} 做完了。").said.count(text.NEWS), there)
+
+    def test_a_card_that_was_opened_in_this_very_turn(self):
+        """The worker has not noted its chat yet. Without that call of the tool it may be anybody's."""
+        def open_():
+            self.other(chat=None)
+            self.hermes.cards["t_0000feed"]["task"]["created_at"] = int(self.clock.time())
+        create = ("kanban_create", dict(title="第二步", assignee="default", board="main"))
+        self.assertEqual(self.woken(self.news(), model="第一步做好了，接著做第二步。", tools=[create], meanwhile=open_).said, "第一步做好了，接著做第二步。")
+        self.assertReported(self.woken(self.news(), model="做好了。", meanwhile=open_), "做好了。")
+        self.other(chat=None)                                                   # older than the turn
+        self.assertEqual(self.woken(self.news(), model="做好了。", tools=[create]).said.count(text.NEWS), 1)
 
     def test_the_line_is_not_what_the_agent_said(self):
         """The title names an issue and the line says that something is done, or how a question reads. Neither has told the user about the issue."""
